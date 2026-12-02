@@ -95,8 +95,8 @@ test("run-report aggregates runs and raises each signal from its evidence", () =
   const r2 = start(a);
   log(a, r2, "decision", "kind=probe", "value=refuted", "rationale=probe printed captured=start", "ids=T009,PL-D02");
   log(a, r2, "deviation", "rule=Readiness Gate", "reason=user executed a draft", "approved_by=user");
-  log(a, r2, "decision", "kind=verdict-route", "value=request changes", "rationale=F-1 to amend");
-  log(a, r2, "decision", "kind=verdict-route", "value=request changes", "rationale=F-2 to amend");
+  log(a, r2, "decision", "kind=verdict-route", "value=REQUEST CHANGES", "rationale=F-1 to amend");
+  log(a, r2, "decision", "kind=verdict-route", "value=REQUEST CHANGES", "rationale=F-2 to amend");
   start(feature("002-b"));
   fs.appendFileSync(path.join(feature("002-b"), "runs.jsonl"), "not json\n");
   fs.writeFileSync(path.join(a, "amendments.md"), "# Amendments\n\n## AM-01 — x\n\n- **Origin**: pr-review F-1\n- **Layer**: spec\n- **Status**: verified\n\n## AM-02 — y\n\n- **Origin**: pr-review F-4\n- **Layer**: spec\n- **Status**: applied\n");

@@ -1,197 +1,198 @@
-<!-- Required header, no preamble. Fill every <placeholder>; delete nothing structural. -->
-Scope: repo `<repo path>` · entry point `<A pre-PR | B pre-merge>` · base `<base ref> (confirmed via <method> | unconfirmed: detected via <method>)` · merge-base `<sha>` · head `<sha>` · PR `<number/link, state, draft?, CI <passing|failing|pending|none> | none (entry point A) | not resolved (<reason>)>` · issue `<link | none | not readable>` · local changes `<included, labeled local-only | excluded | none>` · worktree `<path, removed | none>` · approvals `<code owners and required reviews | none | not readable (<reason>)>` · date `<UTC>`.
+<!--
+The review response is the BODY OF A GITHUB REVIEW (SKILL.md §8). It is posted with the review event of the verdict
+(`event:` in the record at the end), so GitHub already shows "approved", "changes requested", or "commented" above it.
+The body never repeats that event and never tells the reviewer what to click. Its readers are the PR author and other
+reviewers: they need what to fix or decide, why, where, and the evidence, in that order.
 
-Sources consulted beyond the diff: <issue, logs, production queries, executed tests, base-branch files — or `none`>.
+Every fact appears once. Visible: the decision line, who must act (only when someone must), a short summary, the
+findings, what is still open, the checklist. Folded in <details>: the evidence of each 🔴/🟡 and "What was reviewed".
+Invisible: the pr-review record (the last HTML comment) that machines read (checker, trace, evals, spec-kit). GitHub hides HTML
+comments, so checklist tags also go in an inline comment.
 
-Changes: <what the PR changes, by area or service, in one or two sentences, third person> [risks: <F-n of the highest-ranked findings, comma-separated | none>]
+Write for a person (SKILL.md §8, Writing for people): the point first, one fact per sentence, the exact file, function,
+number, or flag. Translate every visible label and heading (SKILL.md §2). No em or en dashes in prose. Omit any group,
+section, or line that would be empty; never write "None". No skill jargon in the visible text or in "What was
+reviewed": no lens names, candidate counts, invariant IDs, H, or trace IDs (they go in the record).
 
-Verdict: **<changes required | verification required | decision required | ready to merge>**
+Decision line (first line), by verdict, then the counts in words:
+  | Verdict                      | Decision line                                                   |
+  | APPROVE                      | **No blocking issues.** (+ one sentence on why it is safe)      |
+  | APPROVE WITH SUGGESTIONS     | **No blocking issues.** n optional suggestions.                 |
+  | REQUEST CHANGES              | **Changes required.** n blocking issues: F-1, F-2.              |
+  | BLOCKED – PENDING VALIDATION | **Merge blocked until <fact> is verified.**                     |
+  | BLOCKED – PENDING DECISION   | **Merge blocked until <role> decides F-n.**                     |
+  Entry point A (before the PR exists): "open the PR" for "merge".
 
-Next: **<author | merger | product | operations | architecture>** — <one imperative action, e.g. `Restore requireAdmin on DELETE /users/:id (F-1) and re-run the review.` | `Merge now.` | `Merge, then deploy following the Deploy Plan in order.`>
+The PR author is named by GitHub login (`@login`, from `gh pr view --json author`), so GitHub notifies them: in
+their own bullet when they must act, otherwise once in the summary ("The PR from @login …"). Other roles keep their
+role name unless the review knows the person. Entry point A has no PR yet: `author: none`, and the author is "Author".
 
-Unblocks when: <outcome map: `<result> → <verdict>; …` covering every blocking item | `Merge now.` | `Merge now; deploy with the Deploy Plan (<n> steps).`>
+Role bullets: only for someone who must act before the merge, in the order they act. Never the reviewer. An approval
+usually has none: optional suggestions speak for themselves. With 🚀, a bullet for whoever deploys: "deploy following
+F-n, F-m in order".
 
-Reason: <one or two direct sentences, third person>.
+Findings: one group per kind, in this order: Blocking (🔴), Decisions (🟡), Deploy steps (🚀), Suggestions (⚪). Each
+finding is its heading plus AT MOST FOUR visible lines (🟡 option lines do not count); the rest goes in its <details>.
+✅ findings go folded, under "Ruled out" in "What was reviewed".
+-->
+**Changes required.** One blocking issue (F-1), one decision (F-2), one deploy step (F-3), one optional suggestion (F-4).
 
-Rollback: <[rollback: safe] code-only revert is safe — <evidence> | [rollback: steps] revert needs the steps of F-n, … | [rollback: none-possible] F-n makes the change irreversible>
+- **@<author login>:** fix F-1 and request a new review.
+- **<Product | Operations | Architecture>:** choose an option for F-2.
+- **Whoever deploys:** after the merge, follow F-3.
 
-Method: size `<S | M | L | docs-only | noise-only>` (`H` = `<n>` source lines, `H_test` = `<t>`, noise `<m>` lines spot-checked) · mode `<single agent | multi-agent>` [override: <reason>] · lenses `<activated lenses>` [added: <lens: reason>] · candidates `<N>`: confirmed `<K>`, refuted `<J>`, unresolved `<L>` [· narrow-change exception: <test citation>] [· noise promoted: <paths>] [· Untrusted instruction ignored: <citation>] · style: out of scope (linters) · trace `<RUN_ID | off>`.
+<Two or three plain sentences: what the PR from @<author login> changes, where the risk is (or why there is none), and how to roll it back.>
 
-Coverage: lens traces `<lens → F-n | Verified | Still Open, one per activated lens>` · flows fully traced `<list>` · flows sampled `<list | none>` · invariants not applicable `<I-n, … | none>` · base drift `<none | overlapping files checked: outcome>` [· interactions `<pair: outcome, …>` (multi-agent)].
+## Blocking
 
-<!-- Always show: Verified, Blockers (or None), Open Decisions (or None), Tests, Still Open. Show Deploy Plan whenever a 🚀 exists. Omit Non-Blocking and Ruled Out only when empty. Verified also holds `Accepted by <source>: <impact>.` bullets (Phase 7 rule 1). Operational Queries: one block per executed query; omit the section when none was executed. -->
+<!-- Severity: Critical for impact class 1–3, High for 4–6 (SKILL.md Phase 7). Certainty: Fact or Inference. -->
+### 🔴 F-1 · <Critical | High> — <what breaks, in a few words>
 
-## Verified
+`path:line[-end] @ <sha> (base|head)` · Certainty: <Fact | Inference>
 
-- <verified fact and brief evidence, e.g. `Flag checkout_v2 defaults OFF in code (flag: checkout_v2 = false @ prod, src/flags.ts:12 @ a1b2c3d (head))`>
+**<What breaks, for whom.>** <When it happens in the real flow.>
+Fix: <the exact change: file and behavior>. A ```diff block only when the exact code is known.
+Closes with: <the test or evidence that settles it>.
 
-## Blockers
+<details>
+<summary>Evidence for F-1</summary>
 
-<!-- Mandatory before merge. If none: write exactly `None — <one-line coverage claim, e.g. no reachable production/data/auth/contract breakage in the traced flows>`. -->
+What changed: <before and now, with base and head citations>.
 
-### 🔴 F-1 — <concrete title>
+Impact: <who is affected and how many>.
 
-Location: `path:line[-end] @ <sha> (base|head)` or `flow: <entry> → <exit>`
+Evidence: <the cited code, contract, executed test, log, metric, or sanitized query>.
 
-<!-- Severity: Critical for impact class 1–3, High for 4–6 (SKILL.md Phase 7). Write the value alone on the line. -->
-Severity: <Critical | High>
+How it was checked: <what was done to disprove it, and why it still holds>.
 
-Certainty: <Fact | Inference>
+</details>
 
-What changed:
-<before vs. now, with base/head citations>
+## Decisions
 
-Activating condition:
-<when it happens in the real flow, with caller/flag/data condition>
+<!-- Severity: High when ignoring the decision leads to impact class 1–3, otherwise Medium. -->
+### 🟡 F-2 · <High | Medium> — <the choice, in a few words>
 
-Impact:
-<what breaks, for whom, bounded population>
+`path:line @ <sha> (head)` · Certainty: <Fact | Inference | Conditional risk>
 
-Evidence:
-<cited code, contract, executed test, log, metric, or sanitized query>
+**<What merging would decide without saying so, and for whom.>** <When the behavior applies.>
+Decides: **<product | operations | architecture>**. The evidence favors <option letter> because <cited reason>.
+- A: <option> → <consequence> → verdict `<review label it leads to>`
+- B: <option> → <consequence> → verdict `<review label it leads to>`
 
-Refutation attempt:
-<what was checked to disprove it and why it survived>
+<details>
+<summary>Evidence for F-2</summary>
 
-Recommendation:
-<exact change: file, behavior, and close-out evidence required>
+Facts: <cited facts, no judgement; for Conditional risk, the condition and how to verify it>.
 
-## Open Decisions
+Impact: <who is affected and how many>.
 
-<!-- A decision is mandatory before merge. If none: write exactly `None — <why no product/operations/architecture decision is pending>`. -->
+How it was checked: <what was done to disprove the facts, and why they stand>.
 
-### 🟡 F-2 — <concrete title>
+</details>
 
-Location: `path:line @ <sha> (head)` or `flow: <entry> → <exit>`
+## Deploy steps
 
-<!-- Severity: High when ignoring the decision leads to impact class 1–3, otherwise Medium. Write the value alone on the line. -->
-Severity: <High | Medium>
+<!-- Steps run in ID order. Severity: High when skipping the step leads to impact class 1–3, otherwise Medium. -->
+### 🚀 F-3 · <High | Medium> — <the step, in a few words>
 
-Certainty: <Fact | Inference | Conditional risk>
+`path:line @ <sha> (head)` · Certainty: <Fact | Inference | Conditional risk>
 
-Facts:
-<cited facts, no judgement; for Conditional risk, the named condition and how to verify it>
+**Step:** <the exact action and when it runs relative to the rollout, migration, flag, or job>.
+If skipped: <what breaks, for whom, for how long>.
+Rollback: <what reverting the code does after this step ran, and the safe way back>.
 
-Activating condition:
-<when the behavior applies in the real flow>
+## Suggestions (optional)
 
-Impact:
-<who is affected and how, bounded population>
+<!-- Never style, formatting, naming, or readability. -->
+### ⚪ F-4 · Medium — <the improvement, in a few words>
 
-Refutation attempt:
-<what was checked to disprove the facts and why they stand>
+`path:line @ <sha> (head)` · Certainty: <Fact | Inference | Conditional risk | Open question>
 
-Evidence favors:
-<option letter — the cited evidence that supports it; the decider role still chooses>
+**<The bounded risk: what, for whom, at most what cost.>**
+Fix: <the concrete change: file and behavior>.
+Closes with: <the test, metric, or follow-up that settles it>.
 
-Options:
-<decider role (product|operations|architecture) — why merging would choose implicitly>
-- A: <option> → <consequence> → verdict `<changes required | ready to merge>`
-- B: <option> → <consequence> → verdict `<changes required | ready to merge>`
+## Still open
 
-## Deploy Plan
+<!-- Only when something is open. [prerequisite] items name their owner and map their outcomes. -->
 
-<!-- Mandatory during deploy. Show whenever a 🚀 exists; omit otherwise. Steps run in ID order. -->
+- [prerequisite] <short name> (owner: **<author | operations>**): I could not verify <fact>. It matters because <cited evidence that makes the bad answer plausible>. To close it: <exact query, test, or evidence>. Outcomes: <result → review label; …>.
+- <short name>: I could not verify <fact>. To close it: <exact query, test, or evidence>.
 
-### 🚀 F-3 — <concrete title>
+## Provided findings
 
-Location: `path:line @ <sha> (head)` or `flow: <entry> → <exit>`
-
-<!-- Severity: High when skipping the step leads to impact class 1–3, otherwise Medium. Write the value alone on the line. -->
-Severity: <High | Medium>
-
-Certainty: <Fact | Inference | Conditional risk>
-
-Step:
-<the exact action and its order relative to the rollout, migration, flag, or job — e.g. `run make migrate only after make deploy reports every container on <head sha>`>
-
-If skipped:
-<what breaks, for whom, and for how long>
-
-Rollback:
-<what a rollback of the code does after this step has run, and the safe way back>
-
-## Non-Blocking
-
-<!-- Suggestions; they never gate the merge. No style, formatting, naming, or readability items. -->
-
-### ⚪ F-4 — <concrete title>
-
-Location: `path:line @ <sha> (head)`
-
-Severity: Medium
-
-Certainty: <Fact | Inference | Conditional risk>
-
-Bounded risk or improvement:
-<what, for whom, at most what cost; or the improvement with file-level pointer>
-
-Recommendation:
-<the concrete change: file, behavior>
-
-Close-out:
-<test, metric, verification, or follow-up that settles it without gating the merge>
-
-## Ruled Out
-
-### ✅ F-5 — <concrete title>
-
-Original hypothesis:
-<what was suspected>
-
-Refuting evidence:
-<the cited fact that disproves it, with the fixed phrase `I was wrong: …` where a prior claim is corrected>
-
-## Provided Findings
-
-<!-- Show only when the caller supplied findings (assets/supplied-findings.md); omit otherwise. One line per supplied item, in input order. -->
+<!-- Only when the caller supplied findings (assets/supplied-findings.md). One line per item, in input order. -->
 
 - <caller ID> → F-<n>
-- <caller ID> → discarded: <reason, e.g. generic what-if with no activating condition>
+- <caller ID> → discarded: <reason>
 - <caller ID> → out of scope: style
 
 ## Checklist
 
-<!-- Always show. One line per item, derived from this review only; an item without an anchor is not written. Groups: [before-merge] every 🔴/🟡 (anchor: F-n), every [prerequisite] (anchor: still-open <short name>), missing applicable tests/builds, required approvals (anchor: file <owned path>); [before-deploy] every 🚀 in ID order and target-environment checks; [after-deploy] one per Post-Deploy Verification flow (anchor: flow <name>). -->
+<!-- Only the groups that have items, under a translated bold label. The group tag and anchor go in the inline comment (SKILL.md §8). -->
 
-- [ ] [before-merge] <action> — anchor: F-<n>
-- [ ] [before-merge] Approval from <code owner or required reviewer> — anchor: file <owned path>
-- [ ] [before-deploy] <ordered deploy action> — anchor: F-<n>
-- [ ] [after-deploy] <verify the flow per Post-Deploy Verification> — anchor: flow <name>
+**Before merging**
+- [ ] <action, as an instruction> (F-1) <!-- [before-merge] anchor: F-1 -->
 
-## Post-Deploy Verification
+**Recommended**
+- [ ] <non-gating action> (F-4) <!-- [recommended] anchor: F-4 -->
 
-<!-- Show when at least one flow was traced. A plan for whoever deploys: the review never runs these checks. Only signals that exist in the code. A traced flow without any is a ⚪ observability finding only when it carries a 🔴/🟡/🚀 or is high-risk; otherwise list only its smoke test. -->
+**Before deploying**
+- [ ] <ordered deploy action> (F-3) <!-- [before-deploy] anchor: F-3 -->
 
-### flow <name>
+**After deploying**
+- [ ] <what to check on the deployed flow> <!-- [after-deploy] anchor: flow <name> -->
 
-- Health/endpoint: <check to call>
-- Success signal: <log line or metric> (`path:line @ <sha> (head)`)
-- Regression signal: <log line or metric> (`path:line @ <sha> (head)`)
-- Smoke test: <one step and its expected result>
-- Rollback criterion: if <signal> <condition> within <window> → revert
+<details>
+<summary>What was reviewed</summary>
 
-## Tests
+- Commits: `<base ref>` at `<merge-base sha>` to `<head sha>` (<n> commits, <files> files). CI: <checks and status>.
+- Flows traced: <entry → … → exit, in plain words>.
+- Required approvals: <code owners and required reviews | none | not readable (reason)>.
 
-- Build: <command>, exit <n>, <duration> | `none — <failed Phase 6 condition, or no build command>`
-- Typecheck: <command>, exit <n>, <duration> | `none — <failed Phase 6 condition, or no typecheck command>`
-- Executed: <command, exit code, duration, result> (one line per run; or `none — <failed Phase 6 condition, and what would enable it>`)
-- Inspected: <relevant coverage with file::test citations; CI checks with status>
-- Missing: <concrete applicable cases with the risk each leaves open>
+### Verified
 
-## Operational Queries
+- <a fact the review confirmed, with its citation. An impact the objective accepts: "Accepted by <source>: <impact>." in the report language>
 
-### Query Q-1
+### Tests
 
-- Authorization: <who authorized and the scope, no secrets>
-- Destination: <verified environment/resource and non-sensitive identity>
-- Operation: <sanitized query or command, UTC range, row/timeout limits>
-- Result: <aggregate fact, rows examined/returned, duration/volume, complete|sampled>
-- Limitations: <retention, delay, sampling, or access limits affecting the conclusion>
+- Ran: <command, exit code, duration, result | not run: reason>.
+- Read: <tests read, with file::test citations>.
+- Missing: <each applicable case without a test, and the risk it leaves open>.
 
-## Still Open
+### Operational queries
 
-<!-- One entry per open item. Tag `[prerequisite]` exactly the items defined as deployment-safety prerequisites in SKILL.md §1 — each cites why the unfavorable answer is plausible, names its owner, and maps its outcomes. If none: write exactly `Nothing open — <why the safety prerequisites are all closed>`. -->
+<!-- One bullet per executed query; omit when none ran. -->
 
-- [prerequisite] <short name> (owner: **<author | operations>**): I could not verify <fact or condition>. Why it matters: <cited evidence that makes the unfavorable answer plausible>. To close it: <exact query, test, or evidence, with source and limits>. Outcomes: <result → verdict; …>.
-- <short name>: I could not verify <fact or condition>. To close it: <exact query, test, or evidence>.
+- <who authorized it>: ran <sanitized operation, UTC range, limits> on <environment>. Result: <aggregate fact>. Limits: <retention, delay, sampling>.
+
+### After deploying
+
+<!-- When at least one flow was traced. A plan for whoever deploys: the review never runs these checks. -->
+
+- <flow>: success shows as <log or metric> (`path:line @ <sha> (head)`); a regression shows as <log or metric>. Smoke test: <one step and its expected result>. Revert if <signal> <condition> within <window>.
+
+### Ruled out
+
+### ✅ F-5 — <the suspicion, in a few words>
+
+Suspected: <what was suspected>. Ruled out because <the cited fact that disproves it>.
+
+</details>
+
+<!-- pr-review
+verdict: <APPROVE | APPROVE WITH SUGGESTIONS | REQUEST CHANGES | BLOCKED – PENDING VALIDATION | BLOCKED – PENDING DECISION>
+event: <APPROVE | REQUEST_CHANGES | COMMENT>
+owner: <author | merger | product | operations | architecture>
+author: <@login of the PR author (entry point B) | none (entry point A)>
+next: <one action, as an instruction>
+unblocks: <result → review label; … for every blocking item | merge now | merge now, then deploy following F-n in order>
+risks: <none | F-n, …>
+rollback: <safe | steps | none-possible>: <evidence or finding IDs>
+merge-base: <sha>
+head: <sha>
+base: <ref> (<confirmed via <method> | unconfirmed: detected via <method>>)
+scope: entry point <A | B>; PR <number, state, draft | none>; issue <link | none>; local changes <included | excluded | none>; worktree <path, removed | none>; date <UTC>
+method: size <S | M | L | docs-only | noise-only>; H <n>; H_test <t>; noise <m>; mode <single agent | multi-agent>; lenses <list>; candidates <N> (confirmed <K>, refuted <J>, unresolved <L>); trace <RUN_ID | off>
+coverage: <lens → F-n | Verified | Still open, one per lens>; invariants not applicable <I-n, …>; base drift <none | outcome>
+-->

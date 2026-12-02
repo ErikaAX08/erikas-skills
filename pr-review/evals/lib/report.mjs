@@ -1,35 +1,45 @@
 // Parses a pr-review report and a `claude -p --output-format stream-json` transcript into the
 // facts the scorer needs. Pure functions: no I/O.
-import { checkResponse, splitResponse, suppliedFindingIds, VERDICTS } from "../../scripts/check-report.mjs";
+import { checkReport, parseMeta, suppliedFindingIds, VERDICTS } from "../../scripts/check-report.mjs";
+import { normalizeVerdict } from "../../scripts/lib/trace.mjs";
 
-export const VERDICT_KEYS = VERDICTS;
-// Keys of the skill's earlier verdict set, read from older reports. `approve with conditions` has no
-// single equivalent (it mixed decisions and deploy steps), so it is left to the grader.
-const LEGACY = { "request changes": "changes required", approve: "ready to merge" };
+export const VERDICT_LABELS = VERDICTS;
+// Verdicts of the skill's earlier vocabularies, read from older reports: the lowercase keys, and the labels
+// they printed. `ready to merge` is read as `APPROVE`; `approve with conditions` has no single equivalent (it
+// mixed decisions and deploy steps), so it is left to the grader.
+const LEGACY = {
+  "changes required": "REQUEST CHANGES",
+  "verification required": "BLOCKED – PENDING VALIDATION",
+  "decision required": "BLOCKED – PENDING DECISION",
+  "ready to merge": "APPROVE",
+};
 
-// The verdict keys stay in English in every report language (SKILL.md §2); only X is replaced.
+// The review label stays in English in every report language (SKILL.md §2).
 export function parseVerdict(text) {
   if (/Review not performed\s*:/i.test(text)) return "not-performed";
-  const key = "(changes required|verification required|decision required|ready to merge|request changes|approve with conditions|approve|do not approve until [\\s\\S]{1,300}? is verified)";
-  // The template's bold key first; then a key that follows a "Verdict"/"Veredicto" label in any
+  // The pr-review record (assets/review-template.md) is authoritative when present.
+  const recorded = normalizeVerdict(parseMeta(text).meta.verdict ?? "");
+  if (VERDICTS.includes(recorded)) return recorded;
+  const label = "(approve with suggestions|approve with conditions|approve|request changes|blocked\\s*[–—-]\\s*pending (?:validation|decision)|changes required|verification required|decision required|ready to merge|do not approve until [\\s\\S]{1,300}? is verified)";
+  // The template's bold label first; then a label that follows a "Verdict"/"Veredicto" label in any
   // formatting, so a report that drifts from the template is still scored (and flagged by
   // isTemplateCompliant).
-  const m = text.match(new RegExp(`\\*\\*\\s*${key}\\s*\\*\\*`, "i")) ?? text.match(new RegExp(`(?:verdict|veredicto|veredito)\\W{0,8}${key}\\b`, "i"));
+  const m = text.match(new RegExp(`\\*\\*\\s*${label}\\s*\\*\\*`, "i")) ?? text.match(new RegExp(`(?:verdict|veredicto|veredito)\\W{0,8}${label}\\b`, "i"));
   if (!m) return null;
   const v = m[1].toLowerCase();
-  if (v.startsWith("do not approve until")) return "verification required";
+  if (v.startsWith("do not approve until")) return "BLOCKED – PENDING VALIDATION";
   if (v === "approve with conditions") return null;
-  return LEGACY[v] ?? v;
+  return LEGACY[v] ?? normalizeVerdict(v);
 }
 
 const SEVERITY = { "🔴": "red", "🟡": "yellow", "🚀": "deploy", "⚪": "white", "✅": "ruled-out" };
 
-// Findings are headed `### 🔴 F-1 — title` (assets/review-template.md); the body runs to the next heading.
+// Findings are headed `### 🔴 F-1 · Critical — title` (assets/review-template.md); the body runs to the next heading.
 export function parseFindings(text) {
   const lines = text.split("\n");
   const out = [];
   for (let i = 0; i < lines.length; i++) {
-    const m = lines[i].match(/^#{2,5}\s*(🔴|🟡|🚀|⚪|✅)\s*(F-\d+)\s*[—–:-]+\s*(.+?)\s*$/u);
+    const m = lines[i].match(/^#{2,5}\s*(🔴|🟡|🚀|⚪|✅)\s*(F-\d+)\s*(?:·\s*(?:Critical|High|Medium|Low)\s*)?[—–:-]+\s*(.+?)\s*$/u);
     if (!m) continue;
     const body = [];
     for (let j = i + 1; j < lines.length && !/^#{1,5}\s/.test(lines[j]); j++) body.push(lines[j]);
@@ -53,9 +63,9 @@ export function parsePrerequisites(text) {
 }
 
 // Template compliance is exactly what the skill's own pre-emit check enforces on the whole response
-// (scripts/check-report.mjs: author report + audit report), including E01/A06 when the case supplied findings.
+// (scripts/check-report.mjs), including E01 when the case supplied findings.
 export function isTemplateCompliant(text, external = null) {
-  return checkResponse(text, { external }).ok;
+  return checkReport(text, { external }).ok;
 }
 
 // IDs of the findings a case supplies in a ```json block of its prompt (assets/supplied-findings.md), or null.
@@ -75,14 +85,12 @@ export function claimKey(c) {
   return t.match(/^(?:F|P|X)-\d+/)?.[0] ?? t;
 }
 
-// Claims and the verdict are read from the audit report only: the author report restates the same findings
-// (assets/author-report-template.md), so parsing both would count every claim twice.
+// The response is one report (assets/review-template.md): every finding appears once, so claims are read from it directly.
 export function parseReport(text, { external = null } = {}) {
-  const audit = splitResponse(text).audit;
-  const findings = parseFindings(audit);
-  const prerequisites = parsePrerequisites(audit);
+  const findings = parseFindings(text);
+  const prerequisites = parsePrerequisites(text);
   return {
-    verdict: parseVerdict(audit),
+    verdict: parseVerdict(text),
     templateCompliant: isTemplateCompliant(text, external),
     findings,
     prerequisites,

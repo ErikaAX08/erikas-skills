@@ -33,10 +33,10 @@ const ratio = (a, b) => (b ? Math.round((a / b) * 1000) / 1000 : null);
 // The verdict Phase 8 of SKILL.md requires for a run's classifications.
 export function expectedVerdict(classifications) {
   const cats = classifications.map((c) => c.data.category);
-  if (cats.includes("🔴")) return "changes required";
-  if (classifications.some((c) => c.data.category === "still-open" && (c.data.prerequisite === true || c.data.prerequisite === "true"))) return "verification required";
-  if (cats.includes("🟡")) return "decision required";
-  return "ready to merge";
+  if (cats.includes("🔴")) return "REQUEST CHANGES";
+  if (classifications.some((c) => c.data.category === "still-open" && (c.data.prerequisite === true || c.data.prerequisite === "true"))) return "BLOCKED – PENDING VALIDATION";
+  if (cats.includes("🟡")) return "BLOCKED – PENDING DECISION";
+  return cats.includes("⚪") ? "APPROVE WITH SUGGESTIONS" : "APPROVE";
 }
 
 export function summarizeRun(events) {
@@ -190,7 +190,7 @@ function signals(report, runs) {
     if (l.candidates >= 4 && wasted / l.candidates >= 0.5) add("noisy-lens", `${lens}: ${wasted} of ${l.candidates} candidates refuted or discarded`, `Tighten that lens's checklist questions or the reviewer brief's drop rule (reviewer-brief.md Method step 4).`);
   }
   const smallFanOut = runs.filter((r) => /multi/i.test(r.mode ?? "") && r.H !== null && r.H <= 50);
-  if (smallFanOut.length) add("fan-out-on-small-diff", `${smallFanOut.length} multi-agent run(s) with H ≤ 50 (${smallFanOut.map((r) => `${r.run}: H=${r.H}`).join(", ")})`, "SKILL.md §4 sends any high-risk file to size L; consider letting R raise verification depth instead of fan-out.");
+  if (smallFanOut.length) add("fan-out-on-small-diff", `${smallFanOut.length} multi-agent run(s) with H ≤ 50 (${smallFanOut.map((r) => `${r.run}: H=${r.H}`).join(", ")})`, "SKILL.md §4 runs H ≤ 50 single-agent (R raises verification depth, not fan-out); check whether a mode override (deep/thorough request) or a recomputed size explains it.");
   const byKind = count(report.violations, (v) => v.kind);
   if (byKind["verdict-mismatch"]) add("verdict-mismatch", `${byKind["verdict-mismatch"]} run(s) whose verdict does not follow Phase 8 from their own classifications`, "Phase 8 precedence or §11 self-check item 4 is not being applied.");
   if (byKind["unverified-gating"]) add("unverified-gating", `${byKind["unverified-gating"]} 🔴/🟡 classified without a verification event`, "Phase 5 refutation is mandatory for every 🔴/🟡; check whether it ran or was only not traced.");

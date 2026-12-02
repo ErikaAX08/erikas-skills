@@ -1,34 +1,71 @@
 #!/usr/bin/env node
 // Mechanical check of a review response, run by the skill before it emits it (SKILL.md §11 item 13).
-// A response is the author report (assets/author-report-template.md) followed by the audit report
-// (assets/review-template.md) inside <details>; `checkReport` checks the audit against SKILL.md Phase 7–8,
-// `checkResponse` checks both and that the author report agrees with the audit. Only what is invariant
-// across report languages is checked: verdict and owner keys, severity markers and values, finding IDs,
-// certainty labels, the [prerequisite] tag, section numbers, review-format verdict labels, the
-// `Review not performed:` form — plus a second-person scan in English and Spanish.
+// The response is one report (assets/review-template.md), posted as the body of a GitHub review: decision line, the
+// roles that must act, findings, checklist, the evidence folded in <details>, and a `<!-- pr-review -->` record for
+// machines; `checkReport` checks it against SKILL.md Phase 7–8 and §8. Only what is
+// invariant across report languages is checked: the verdict label
+// and owner keys, severity markers and values, finding IDs, certainty labels, the [prerequisite] tag, the GitHub
+// review actions, the `Review not performed:` form — plus a second-person scan in English and Spanish.
 //
 //   node check-report.mjs <response.md | -> [--trace <runs.jsonl> --run <RUN_ID>] [--external <findings.json>] [--json]
 //     Exit 0 = no ERROR, 1 = at least one ERROR (each printed with its code), 64 = usage.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { readTrace } from "./lib/trace.mjs";
+import { normalizeVerdict, readTrace, VERDICTS } from "./lib/trace.mjs";
 
-export const VERDICTS = ["changes required", "verification required", "decision required", "ready to merge"];
+export { VERDICTS };
 export const OWNERS = ["author", "merger", "product", "operations", "architecture"];
-const LEGACY = /\*\*\s*(request changes|approve with conditions|approve|do not approve until [^*]+ is verified)\s*\*\*/i;
+// Verdict vocabularies the skill no longer prints: the lowercase keys and the older conditional labels.
+const LEGACY = /\*\*\s*(changes required|verification required|decision required|ready to merge|approve with conditions|do not approve until [^*]+ is verified)\s*\*\*/;
 const MARKERS = ["🔴", "🟡", "🚀", "⚪", "✅"];
 const CERTAINTY = /:\s*\**\s*(Fact|Inference|Conditional risk|Open question)\b/;
-// A whole line `<label>: <value>` (an optional final period allowed), so prose such as "Impact: High traffic…"
-// or "Impact: High (3 tenants)" is never read as a severity. The template shows the value alone for that reason.
-const SEVERITY = /^[^:\n]{1,30}:\s*\**\s*(Critical|High|Medium|Low)\s*\**\s*\.?\s*$/m;
 const SEVERITY_FOR = { "🔴": ["Critical", "High"], "🟡": ["High", "Medium"], "🚀": ["High", "Medium"], "⚪": ["Medium"] };
 const OWNER_FOR = {
-  "changes required": ["author"],
-  "verification required": ["author", "operations"],
-  "decision required": ["product", "operations", "architecture"],
-  "ready to merge": ["merger"],
+  "REQUEST CHANGES": ["author"],
+  "BLOCKED – PENDING VALIDATION": ["author", "operations"],
+  "BLOCKED – PENDING DECISION": ["product", "operations", "architecture"],
+  "APPROVE WITH SUGGESTIONS": ["merger"],
+  APPROVE: ["merger"],
 };
+const APPROVED = new Set(["APPROVE", "APPROVE WITH SUGGESTIONS"]);
+// One finding heading: `### <marker> F-n · <severity> — <title>`; ✅ has no severity.
+const HEADING = /^###\s*(🔴|🟡|🚀|⚪|✅)\s*(F-(\d+))\s*(?:·\s*(Critical|High|Medium|Low)\s*)?—\s*\S/u;
+// The machine record: one HTML comment `<!-- pr-review … -->` with `key: value` lines, invisible on GitHub. The review is
+// posted as the body of a GitHub review whose event carries the verdict, so the visible text never repeats it.
+export const META_KEYS = ["verdict", "event", "owner", "author", "next", "unblocks", "risks", "rollback", "merge-base", "head", "method", "coverage"];
+const META = /<!--\s*pr-review\b([\s\S]*?)-->/g;
+export function parseMeta(text) {
+  const blocks = [...text.matchAll(META)];
+  const meta = {};
+  for (const line of (blocks[0]?.[1] ?? "").split("\n")) {
+    const m = line.match(/^\s*([a-z-]+):\s*(.*?)\s*$/);
+    if (m && !(m[1] in meta)) meta[m[1]] = m[2];
+  }
+  return { meta, count: blocks.length, block: blocks[0] ?? null };
+}
+
+function checkMeta(meta, err) {
+  for (const k of META_KEYS) if (!meta[k]) err("M01", `the \`<!-- pr-review -->\` record has no \`${k}:\` line`);
+  const verdict = meta.verdict && VERDICTS.includes(normalizeVerdict(meta.verdict)) ? normalizeVerdict(meta.verdict) : null;
+  if (meta.verdict && !verdict && /^(changes required|verification required|decision required|ready to merge|approve with conditions)$/i.test(meta.verdict)) err("V00", `legacy verdict \`${meta.verdict}\`; print one review label: ${VERDICTS.join(", ")}`);
+  else if (meta.verdict && !verdict) err("V01", `\`verdict: ${meta.verdict}\` is not a review label: ${VERDICTS.join(", ")}`);
+  let owner = null;
+  if (meta.owner) {
+    if (!OWNERS.includes(meta.owner)) err("V02", `\`owner: ${meta.owner}\` is not one of: ${OWNERS.join(", ")}`);
+    else {
+      owner = meta.owner;
+      if (verdict && !OWNER_FOR[verdict].includes(owner)) err("V03", `owner \`${owner}\` does not act on \`${verdict}\` (expected ${OWNER_FOR[verdict].join(" or ")})`);
+    }
+  }
+  if (verdict && meta.event && meta.event !== GITHUB_EVENT[verdict]) err("V06", `\`event: ${meta.event}\` does not match \`${verdict}\` (expected \`${GITHUB_EVENT[verdict]}\`)`);
+  if (verdict && meta.unblocks && !APPROVED.has(verdict) && !meta.unblocks.includes("→")) err("V04", "a blocked verdict needs an outcome map in `unblocks:`: `<result> → <verdict>; …` for every blocking item");
+  if (meta.risks && !/^(none|F-\d+(\s*,\s*F-\d+)*)$/.test(meta.risks)) err("H02", "`risks:` is `none` or the highest-ranked finding IDs, `F-n, …`");
+  if (meta.rollback && !/^(safe|steps|none-possible)\b/.test(meta.rollback)) err("H03", "`rollback:` starts with `safe`, `steps`, or `none-possible`, then its evidence");
+  for (const k of ["merge-base", "head"]) if (meta[k] && !/^[0-9a-f]{7,40}\b/.test(meta[k])) err("H01", `\`${k}:\` must be a commit SHA`);
+  if (meta.author && !/^(@[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})|none)$/.test(meta.author)) err("H04", "`author:` is the PR author's GitHub login as `@login` (entry point B), or `none` (entry point A)");
+  return { verdict, owner };
+}
 
 // Prose without code, quotes, or citations, for the second-person scan.
 function prose(text) {
@@ -74,11 +111,11 @@ export function suppliedFindingIds(json) {
   return (Array.isArray(found) ? found : []).map((f) => String(f?.id ?? "").trim()).filter(Boolean);
 }
 
-export function expectedVerdict({ red, prerequisites, yellow }) {
-  if (red) return "changes required";
-  if (prerequisites) return "verification required";
-  if (yellow) return "decision required";
-  return "ready to merge";
+export function expectedVerdict({ red, prerequisites, yellow, white = 0 }) {
+  if (red) return "REQUEST CHANGES";
+  if (prerequisites) return "BLOCKED – PENDING VALIDATION";
+  if (yellow) return "BLOCKED – PENDING DECISION";
+  return white ? "APPROVE WITH SUGGESTIONS" : "APPROVE";
 }
 
 export function checkReport(text, { traceEvents = null, external = null } = {}) {
@@ -97,48 +134,62 @@ export function checkReport(text, { traceEvents = null, external = null } = {}) 
     return finish({ errors, verdict: "not-performed", owner: null, findings: [], traceEvents });
   }
 
-  const lines = t.split("\n");
-  const first = lines.find((l) => l.trim());
-  if (!first || !/^[^\s#*>][^:\n]{0,30}:\s/.test(first) || (first.match(/·/g) ?? []).length < 4) {
-    err("H01", "the report must open with the Scope header line (`Scope: repo … · entry point … · base … · …`), no preamble");
-  }
-  if (LEGACY.test(t)) err("V00", `legacy verdict key \`${t.match(LEGACY)[1]}\`; use one of: ${VERDICTS.join(", ")}`);
+  // The machine record, then the visible body: HTML comments render as nothing, so they are blanked (keeping line
+  // numbers); `raw` keeps the inline comments that carry checklist tags.
+  const { meta, count: records, block } = parseMeta(t);
+  if (records !== 1) err("M01", `the report needs exactly one \`<!-- pr-review -->\` record, found ${records}`);
+  const { verdict, owner } = checkMeta(meta, err);
+  const raw = (block ? t.replace(block[0], block[0].replace(/[^\n]/g, "")) : t).split("\n");
+  const lines = raw.join("\n").replace(/<!--[\s\S]*?-->/g, (c) => c.replace(/[^\n]/g, "")).split("\n");
+  const fenced = fencedLines(lines);
+  const live = (i) => !fenced.has(i);
+  const legacy = t.match(LEGACY);
+  if (legacy) err("V00", `legacy verdict \`${legacy[1]}\`; print one review label: ${VERDICTS.join(", ")}`);
+  if (block && t.slice(t.indexOf(block[0]) + block[0].length).trim()) err("A07", "the `<!-- pr-review -->` record is the last thing in the report");
 
-  const verdictLines = lines.map((l, i) => ({ l, i, m: l.match(/^[^:\n*]{1,30}:\s*\*\*\s*([a-z ]+?)\s*\*\*\s*$/) })).filter((x) => x.m && VERDICTS.includes(x.m[1]));
-  let verdict = null;
-  let owner = null;
-  if (verdictLines.length !== 1) {
-    err("V01", `expected exactly one verdict line \`<label>: **<${VERDICTS.join(" | ")}>**\`, found ${verdictLines.length}`);
-  } else {
-    verdict = verdictLines[0].m[1];
-    const after = lines.slice(verdictLines[0].i + 1).filter((l) => l.trim());
-    const next = after[0] ?? "";
-    const m = next.match(/^[^:\n*]{1,30}:\s*\*\*\s*([a-z]+)\s*\*\*\s*[—–-]\s*\S/);
-    if (!m || !OWNERS.includes(m[1])) err("V02", "the line after the verdict must be `<Next label>: **<owner>** — <one action>` with owner one of: " + OWNERS.join(", "));
-    else {
-      owner = m[1];
-      if (!OWNER_FOR[verdict].includes(owner)) err("V03", `owner \`${owner}\` does not act on \`${verdict}\` (expected ${OWNER_FOR[verdict].join(" or ")})`);
+  // The report opens with the bold decision line. Role bullets name who must act; an approval may have none.
+  const first = lines.findIndex((l) => l.trim());
+  if (first < 0 || !/^\*\*[^*\n]+\*\*/.test(lines[first].trim())) err("A01", "the report must open with the bold decision line (e.g. `**Cambios requeridos.** Un bloqueante: F-1.`), no preamble");
+  const top = lines.findIndex((l, i) => i > first && live(i) && (/^#{1,6}\s/.test(l) || /^<details>/.test(l.trim()) || /^\s*(?:---+|\*\*\*+)\s*$/.test(l)));
+  const roles = lines.slice(first + 1, top < 0 ? lines.length : top).filter((l) => /^\s*[-*]\s+\*\*[^*\n:]+:\*\*\s+\S/.test(l));
+  // A08: the body names the PR author by login, in the author's bullet when they act, otherwise in the summary.
+  if (/^@/.test(meta.author ?? "")) {
+    const visible = prose(lines.filter((l, i) => live(i)).join("\n"));
+    const login = meta.author.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    if (!new RegExp(`(^|[^\\w@])${login}(?![\\w-])`).test(visible)) err("A08", `the body never names the PR author \`${meta.author}\`: use it in the author's bullet (\`- **${meta.author}:** …\`), or in the summary when the author has nothing to do`);
+    else if (owner === "author" && !roles.some((l) => l.includes(`**${meta.author}:**`))) err("A08", `the author acts on this verdict, so the author's bullet is \`- **${meta.author}:** <action>\``);
+  }
+  if (verdict && !APPROVED.has(verdict) && !roles.length) err("A01", "a blocked verdict names who acts: one `- **<Role>:** <action>` bullet per role, after the decision line");
+
+  // <details> nesting: every block closed; ✅ live inside one, actionable findings and [prerequisite] items outside.
+  let depth = 0;
+  let unbalanced = false;
+  const depthAt = lines.map((l, i) => {
+    if (!live(i)) return depth;
+    if (/^<details>/.test(l.trim())) return depth++;
+    if (/^<\/details>/.test(l.trim())) {
+      depth--;
+      if (depth < 0) unbalanced = true;
     }
-    const before = lines.slice(0, verdictLines[0].i).filter((l) => l.trim()).at(-1) ?? "";
-    if (!/\[risks:\s*[^\]\n]+\]/.test(before)) err("H02", "the line right before the verdict must be the change summary ending in `[risks: F-n, …]` or `[risks: none]`");
-    const unblocks = after[1] ?? "";
-    if (!/^[^:\n*]{1,30}:\s*\S/.test(unblocks)) err("V04", "the third header line must be `<Unblocks-when label>: <outcome map>`");
-    else if (verdict !== "ready to merge" && !unblocks.includes("→")) err("V04", "a blocked verdict needs an outcome map: `<result> → <verdict>; …` for every blocking item");
-  }
+    return depth;
+  });
+  if (depth !== 0 || unbalanced) err("A07", "every `<details>` block is closed with `</details>`");
+  const folded = (i) => depthAt[i] > 0;
 
-  // Findings: `### <marker> F-n — <title>`; the body runs to the next heading.
+  // Findings: `### <marker> F-n · <severity> — <title>` (✅ without severity); the body runs to the next heading.
   const findings = [];
   lines.forEach((l, i) => {
     if (!/^#{2,5}\s/.test(l) || !MARKERS.some((mk) => l.includes(mk))) return;
-    const m = l.match(/^###\s*(🔴|🟡|🚀|⚪|✅)\s*(F-(\d+))\s*—\s*\S/u);
+    const m = l.match(HEADING);
     if (!m) {
-      err("F01", `finding heading not in the form \`### <marker> F-n — <title>\`: ${l.trim().slice(0, 80)}`);
+      err("F01", `finding heading not in the form \`### <marker> F-n · <severity> — <title>\`: ${l.trim().slice(0, 80)}`);
       return;
     }
+    // The body runs to the next heading.
     const body = [];
-    for (let j = i + 1; j < lines.length && !/^#{1,5}\s/.test(lines[j]); j++) body.push(lines[j]);
-    const text = body.join("\n");
-    findings.push({ marker: m[1], id: m[2], n: Number(m[3]), line: i + 1, body: text, severity: (text.match(SEVERITY) ?? [])[1] ?? null });
+    let j = i + 1;
+    for (; j < lines.length && !/^#{1,5}\s/.test(lines[j]); j++) body.push(lines[j]);
+    findings.push({ marker: m[1], id: m[2], n: Number(m[3]), line: i + 1, at: i, end: j, body: body.join("\n"), severity: m[4] ?? null });
   });
   findings.forEach((f, k) => {
     if (f.n !== k + 1) err("F02", `finding IDs must run F-1, F-2, … in report order; found ${f.id} at position ${k + 1}`);
@@ -147,9 +198,24 @@ export function checkReport(text, { traceEvents = null, external = null } = {}) 
       const c = f.body.match(CERTAINTY);
       if (!c) err("F04", `${f.id} has no certainty label (Fact | Inference | Conditional risk | Open question)`);
       else if (f.marker === "🔴" && !["Fact", "Inference"].includes(c[1])) err("F05", `${f.id} is 🔴 with certainty \`${c[1]}\`; a 🔴 requires Fact or Inference`);
-      const s = f.body.match(SEVERITY);
-      if (!s) err("F07", `${f.id} has no severity (${SEVERITY_FOR[f.marker].join(" | ")})`);
-      else if (!SEVERITY_FOR[f.marker].includes(s[1])) err("F07", `${f.id} is ${f.marker} with severity \`${s[1]}\`; expected ${SEVERITY_FOR[f.marker].join(" or ")} (Low is never emitted)`);
+      if (!f.severity) err("F07", `${f.id} has no severity in its heading (\`### ${f.marker} ${f.id} · <${SEVERITY_FOR[f.marker].join(" | ")}> — <title>\`)`);
+      else if (!SEVERITY_FOR[f.marker].includes(f.severity)) err("F07", `${f.id} is ${f.marker} with severity \`${f.severity}\`; expected ${SEVERITY_FOR[f.marker].join(" or ")} (Low is never emitted)`);
+    } else if (f.severity) err("F07", `${f.id} is ✅ and carries no severity: \`### ✅ ${f.id} — <title>\``);
+    // F08: actionable findings are visible, ✅ folded inside a <details> block.
+    if (f.marker === "✅" ? !folded(f.at) : folded(f.at)) err("F08", f.marker === "✅" ? `${f.id} (✅) belongs under Ruled out, inside a \`<details>\` block` : `${f.id} (${f.marker}) is folded inside a \`<details>\` block; actionable findings stay visible`);
+    // A03: an actionable finding shows at most four lines; the rest goes in its own <details>. Blank lines, fenced code,
+    // <details> content, and 🟡 option lines do not count.
+    if (f.marker !== "✅") {
+      let n = 0;
+      let inside = 0;
+      for (let k = f.at + 1; k < f.end; k++) {
+        const l = lines[k].trim();
+        if (!live(k) || !l) continue;
+        if (/^<details>/.test(l)) inside++;
+        else if (/^<\/details>/.test(l)) inside--;
+        else if (!inside && !/^[-*]\s*[A-Z]:/.test(l)) n++;
+      }
+      if (n > MAX_FINDING_LINES) err("A03", `${f.id} shows ${n} lines; keep it to ${MAX_FINDING_LINES} (location and certainty, consequence, fix, close-out) and move the rest into its \`<details>\``);
     }
     if (f.marker === "🟡") {
       const options = f.body.split("\n").filter((l) => /^\s*[-*]\s*[A-Z]:/.test(l));
@@ -159,14 +225,17 @@ export function checkReport(text, { traceEvents = null, external = null } = {}) 
   });
 
   const prereqs = lines.filter((l) => l.includes("[prerequisite]") && /^\s*(?:[-*]|\d+[.)])\s+/.test(l));
+  lines.forEach((l, i) => {
+    if (folded(i) && prereqs.includes(l)) err("P03", `[prerequisite] folded inside a \`<details>\` block; it gates the merge and stays visible under Still open: ${l.trim().slice(0, 80)}`);
+  });
   prereqs.forEach((l) => {
     if (!/\*\*(author|operations)\*\*/.test(l)) err("P01", `[prerequisite] without an owner (**author** or **operations**): ${l.trim().slice(0, 80)}`);
     if (!l.includes("→")) err("P02", `[prerequisite] without its outcome map (\`<result> → <verdict>\`): ${l.trim().slice(0, 80)}`);
   });
 
   const count = (mk) => findings.filter((f) => f.marker === mk).length;
-  const expected = expectedVerdict({ red: count("🔴"), prerequisites: prereqs.length, yellow: count("🟡") });
-  if (verdict && verdict !== expected) err("V05", `verdict \`${verdict}\` contradicts the findings (${count("🔴")} 🔴, ${prereqs.length} [prerequisite], ${count("🟡")} 🟡 → \`${expected}\`)`);
+  const expected = expectedVerdict({ red: count("🔴"), prerequisites: prereqs.length, yellow: count("🟡"), white: count("⚪") });
+  if (verdict && verdict !== expected) err("V05", `verdict \`${verdict}\` contradicts the findings (${count("🔴")} 🔴, ${prereqs.length} [prerequisite], ${count("🟡")} 🟡, ${count("⚪")} ⚪ → \`${expected}\`)`);
 
   // Every supplied finding (assets/supplied-findings.md) needs a disposition line: `- <id> → …`.
   for (const id of external ?? []) {
@@ -174,10 +243,15 @@ export function checkReport(text, { traceEvents = null, external = null } = {}) 
     if (!lines.some((l) => new RegExp(`^\\s*[-*]\\s+(?:\\*\\*)?\`?${esc}\`?(?:\\*\\*)?\\s*→\\s*\\S`).test(l))) err("E01", `supplied finding \`${id}\` has no disposition line (\`- ${id} → F-n | discarded: <reason> | out of scope: style\`)`);
   }
 
+  // A04: the body never tells anyone to approve or request changes: the review is posted with that event (`event:`).
+  const body = lines.filter((l, i) => live(i)).join("\n");
+  const named = body.match(/`(Approve|Request changes|Comment)`/);
+  if (named) err("A04", `the body names the GitHub action \`${named[1]}\`; the review is posted with \`event: ${meta.event ?? "…"}\`, so drop the line`);
+
   // Checklist: `- [ ] [before-merge|before-deploy|after-deploy] <action> — anchor: <F-n | still-open <name> | file <path> | flow <name>>`.
   // Task-list lines inside fenced code (quoted evidence) are not checklist items.
-  const fenced = fencedLines(lines);
-  const items = lines.filter((l, i) => !fenced.has(i) && /^\s*[-*]\s+\[[ xX]\]\s/.test(l));
+  // A task item's group and anchor sit in an inline comment, invisible on GitHub: `- [ ] <action> <!-- [group] anchor: … -->`.
+  const items = raw.filter((l, i) => !fenced.has(i) && /^\s*[-*]\s+\[[ xX]\]\s/.test(lines[i]));
   // A fence that is never closed renders every later section as code (CommonMark), including the Checklist.
   // A closed fence never raises C03, so quoting Markdown with headings stays valid; two fences that pair by
   // accident cannot be told apart from an intentional quote and are a known limit.
@@ -188,11 +262,11 @@ export function checkReport(text, { traceEvents = null, external = null } = {}) 
     if (h >= 0) err("C03", `the code fence opened on report line ${i + 1} is never closed, so everything from the section heading on line ${h + 1} renders as code; close it`);
   }
   for (const l of items) {
-    if (!/\[(before-merge|before-deploy|after-deploy)\]/.test(l) || !/anchor:\s*(F-\d+\b|still-open\s+\S|file\s+\S|flow\s+\S)/.test(l)) {
-      err("C02", `checklist item without a group tag or an \`anchor:\` (F-n, still-open <name>, file <path>, flow <name>): ${l.trim().slice(0, 80)}`);
+    if (!/\[(before-merge|recommended|before-deploy|after-deploy)\]/.test(l) || !/anchor:\s*(F-\d+\b|still-open\s+\S|file\s+\S|flow\s+\S)/.test(l)) {
+      err("C02", `checklist item without a group tag ([before-merge], [recommended], [before-deploy], [after-deploy]) or an \`anchor:\` (F-n, still-open <name>, file <path>, flow <name>): ${l.trim().slice(0, 80)}`);
     }
   }
-  const anchored = (group) => items.filter((l) => l.includes(`[${group}]`)).map((l) => (l.match(/anchor:\s*(.+)$/) ?? [])[1] ?? "");
+  const anchored = (group) => items.filter((l) => l.includes(`[${group}]`)).map((l) => (l.match(/anchor:\s*(.+?)\s*(?:-->|\)?\s*$)/) ?? [])[1] ?? "");
   const merge = anchored("before-merge");
   const hasF = (list, id) => list.some((a) => new RegExp(`^${id}\\b`).test(a.trim()));
   for (const f of findings.filter((f) => f.marker === "🔴" || f.marker === "🟡")) {
@@ -203,6 +277,10 @@ export function checkReport(text, { traceEvents = null, external = null } = {}) 
     const name = (l.match(/\[prerequisite\]\s*([^(:]+?)\s*(?:\(|:)/) ?? [])[1];
     if (name && !merge.some((a) => /^still-open\s/.test(plain(a)) && plain(a).includes(plain(name)))) err("C01", `[prerequisite] \`${name}\` has no \`[before-merge]\` checklist item anchored as \`still-open ${name}\``);
   }
+  // An approval has nothing that gates the merge except a required approval (anchored to the owned file).
+  if (verdict && /^APPROVE/.test(verdict)) {
+    for (const a of merge) if (!/^file\s/.test(a.trim())) err("C04", `\`${verdict}\` with a \`[before-merge]\` item anchored to \`${a.trim()}\`; work that does not gate the merge goes in \`[recommended]\``);
+  }
   const deploy = anchored("before-deploy").map((a) => (a.trim().match(/^F-(\d+)\b/) ?? [])[1]).filter(Boolean).map(Number);
   const steps = findings.filter((f) => f.marker === "🚀").map((f) => f.n);
   for (const n of steps) if (!deploy.includes(n)) err("C01", `F-${n} (🚀) has no \`[before-deploy]\` checklist item anchored to it`);
@@ -210,22 +288,20 @@ export function checkReport(text, { traceEvents = null, external = null } = {}) 
   const order = [...new Set(deploy.filter((n) => steps.includes(n)))];
   if (order.some((n, k) => k && n < order[k - 1])) err("C01", "`[before-deploy]` items for 🚀 steps must follow their ID order");
 
-  const p = prose(t);
+  const p = prose(lines.join("\n"));
   const second = p.match(/\b(you|your|yours|you're|yourself)\b/i) ?? p.match(/(?<![\p{L}])(tú|tu|tus|usted|ustedes|contigo)(?![\p{L}])/iu);
   if (second) err("S01", `second-person address (\`${second[1]}\`): write about the PR and refer to people by role`);
   if (/\bLGTM\b/i.test(p)) err("S02", "`LGTM` and equivalents are forbidden");
+  // S03: no em or en dash in prose (SKILL.md §8, Writing for people). Exempt: finding headings, the review labels,
+  // `→` outcome maps, code, quotes, and HTML comments.
+  const dashed = p
+    .split("\n")
+    .filter((l) => !HEADING.test(l))
+    .map((l) => l.replace(/BLOCKED\s*[–—-]\s*PENDING/g, "").replace(/\d\s*[–—]\s*\d/g, ""))
+    .find((l) => /[—–]/.test(l));
+  if (dashed) err("S03", `em or en dash in prose; use a period, comma, colon, or parentheses: ${dashed.trim().slice(0, 80)}`);
 
-  return finish({ errors, verdict, owner, findings, traceEvents });
-}
-
-// Review-format verdict labels printed by the author report (SKILL.md §2). `decision required` has no
-// equivalent of its own: the merge waits on a decision, so it prints the pending-validation label.
-export const LABELS = ["APPROVE", "APPROVE WITH SUGGESTIONS", "REQUEST CHANGES", "BLOCKED – PENDING VALIDATION"];
-export function reviewLabel(verdict, findings = []) {
-  if (verdict === "changes required") return "REQUEST CHANGES";
-  if (verdict === "verification required" || verdict === "decision required") return "BLOCKED – PENDING VALIDATION";
-  if (verdict === "ready to merge") return findings.some((f) => f.marker === "⚪") ? "APPROVE WITH SUGGESTIONS" : "APPROVE";
-  return null;
+  return { ...finish({ errors, verdict, owner, findings, traceEvents }), prerequisites: prereqs };
 }
 
 // Checklist items outside fenced code, trimmed.
@@ -234,121 +310,22 @@ export function checklistItems(lines) {
   return lines.filter((l, i) => !fenced.has(i) && /^\s*[-*]\s+\[[ xX]\]\s/.test(l)).map((l) => l.trim());
 }
 
-// Splits a response into the author report and the audit report it carries in a <details> block: the first one
-// after the author report's `## 6.` section, closed by the last `</details>`, so a <details> quoted inside the
-// audit never splits it. A text without that block is all audit (an older report, or one without the author report).
-export function splitResponse(text) {
-  const t = text.replace(/\r\n/g, "\n");
-  const lines = t.split("\n");
-  const six = Math.max(0, lines.findIndex((l) => /^##\s+6\.\s+\S/.test(l)));
-  const open = lines.findIndex((l, i) => i >= six && /^<details>$/.test(l.trim()));
-  if (open < 0) return { author: null, audit: t, closed: false, trailing: "" };
-  let k = open + 1;
-  while (k < lines.length && !lines[k].trim()) k++;
-  if (/^<summary>.*<\/summary>$/.test((lines[k] ?? "").trim())) k++;
-  const close = lines.findLastIndex((l, i) => i > open && l.trim() === "</details>");
-  return {
-    author: lines.slice(0, open).join("\n"),
-    audit: lines.slice(k, close < 0 ? undefined : close).join("\n").replace(/^(\s*<!--[\s\S]*?-->)+/, "").trim(),
-    closed: close >= 0,
-    trailing: close < 0 ? "" : lines.slice(close + 1).join("\n").trim(),
-  };
-}
-
-// The author report's six numbered sections, in order; every one of them restates the audit, never adds to it.
-export function checkAuthorReport(author, audit, { external = null } = {}) {
-  const errors = [];
-  const err = (code, msg) => errors.push({ code, msg });
-  // HTML comments render as nothing; blank them out, keeping line numbers.
-  const lines = author.replace(/\r\n/g, "\n").replace(/<!--[\s\S]*?-->/g, (c) => c.replace(/[^\n]/g, "")).split("\n");
-  const fenced = fencedLines(lines);
-  const heads = lines.map((l, i) => ({ i, m: !fenced.has(i) && l.match(/^##\s+(\d+)\.\s+\S/) })).filter((x) => x.m);
-  const first = lines.findIndex((l) => l.trim());
-  if (!heads.length || heads[0].i !== first) err("A01", "the response must open with the author report's `## 1. <summary heading>`, no preamble");
-  const numbers = heads.map((h) => Number(h.m[1]));
-  if (numbers.join(",") !== "1,2,3,4,5,6") err("A01", `the author report needs sections \`## 1.\` … \`## 6.\` once each, in order; found ${numbers.join(", ") || "none"}`);
-  const section = (n) => {
-    const h = heads.find((x) => Number(x.m[1]) === n);
-    if (!h) return [];
-    const end = heads.find((x) => x.i > h.i)?.i ?? lines.length;
-    return lines.slice(h.i + 1, end).map((l, k) => ({ l, i: h.i + 1 + k }));
-  };
-
-  // Section 2 lists every audit finding, ✅ included, with the audit's marker and severity: `### <marker> F-n · <severity> — <title>`.
-  const listed = new Map();
-  for (const { l, i } of section(2)) {
-    if (fenced.has(i) || !/^#{3,5}\s/.test(l) || !/F-\d+/.test(l)) continue;
-    const m = l.match(/^###\s*(🔴|🟡|🚀|⚪|✅)\s*(F-\d+)\s*(?:·\s*(Critical|High|Medium|Low)\s*)?—\s*\S/u);
-    if (!m) err("A02", `author finding heading not in the form \`### <marker> F-n · <severity> — <title>\`: ${l.trim().slice(0, 80)}`);
-    else if (listed.has(m[2])) err("A02", `${m[2]} is listed twice in section 2`);
-    else listed.set(m[2], { marker: m[1], severity: m[3] ?? null });
-  }
-  for (const f of audit.findings) {
-    const a = listed.get(f.id);
-    if (!a) err("A02", `${f.id} (${f.marker}) from the audit report is missing from section 2`);
-    else if (a.marker !== f.marker) err("A02", `${f.id} is ${a.marker} in section 2 but ${f.marker} in the audit report`);
-    else if (f.marker !== "✅" && a.severity !== f.severity) err("A03", `${f.id} carries severity \`${a.severity ?? "none"}\` in section 2 but \`${f.severity}\` in the audit report`);
-  }
-  for (const id of listed.keys()) if (!audit.findings.some((f) => f.id === id)) err("A02", `${id} is in section 2 but not in the audit report`);
-  for (const id of external ?? []) {
-    const esc = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    if (!section(2).some(({ l }) => new RegExp(`^\\s*[-*]\\s+(?:\\*\\*)?\`?${esc}\`?(?:\\*\\*)?\\s*→\\s*\\S`).test(l))) err("A06", `supplied finding \`${id}\` has no disposition line in section 2`);
-  }
-
-  // Section 5 is the audit's Checklist, item for item.
-  const mine = checklistItems(section(5).map(({ l }) => l)).sort();
-  const theirs = checklistItems(audit.lines).sort();
-  if (mine.join("\n") !== theirs.join("\n")) {
-    const missing = theirs.filter((x) => !mine.includes(x)).length;
-    const extra = mine.filter((x) => !theirs.includes(x)).length;
-    err("A05", `section 5 must repeat the audit Checklist verbatim (${missing} item(s) missing, ${extra} not in the audit)`);
-  }
-
-  // Section 6 prints exactly one review-format label, mapped from the audit verdict, with the verdict key.
-  const expected = reviewLabel(audit.verdict, audit.findings);
-  const labelRe = /\*\*\s*(APPROVE WITH SUGGESTIONS|APPROVE|REQUEST CHANGES|BLOCKED\s*[–—-]\s*PENDING VALIDATION)\s*\*\*/;
-  const labelled = section(6).filter(({ l }) => labelRe.test(l));
-  let label = null;
-  if (labelled.length !== 1) err("A04", `section 6 needs exactly one bold label (${LABELS.join(" | ")}); found ${labelled.length}`);
-  else {
-    label = labelled[0].l.match(labelRe)[1].replace(/\s*[–—-]\s*/, " – ");
-    if (expected && label !== expected) err("A04", `label \`${label}\` does not match the audit verdict \`${audit.verdict}\` (expected \`${expected}\`)`);
-    if (audit.verdict && !labelled[0].l.includes(`\`${audit.verdict}\``)) err("A04", `the label line must carry the verdict key in backticks: \`${audit.verdict}\``);
-  }
-
-  const p = prose(lines.join("\n"));
-  const second = p.match(/\b(you|your|yours|you're|yourself)\b/i) ?? p.match(/(?<![\p{L}])(tú|tu|tus|usted|ustedes|contigo)(?![\p{L}])/iu);
-  if (second) err("S01", `second-person address in the author report (\`${second[1]}\`): write about the PR and refer to people by role`);
-  if (/\bLGTM\b/i.test(p)) err("S02", "`LGTM` and equivalents are forbidden");
-  return { errors, label };
-}
-
-// The emitted response: author report + audit report in <details>, or the one-line `Review not performed:`.
-export function checkResponse(text, opts = {}) {
-  const t = text.replace(/\r\n/g, "\n").trim();
-  if (/^Review not performed/.test(t)) return checkReport(t, opts);
-  const { author, audit, closed, trailing } = splitResponse(t);
-  const r = checkReport(audit, opts);
-  const extra = [];
-  if (author === null) extra.push({ code: "A00", msg: "the response needs the author report (assets/author-report-template.md) followed by the audit report inside `<details>`" });
-  else {
-    if (!closed) extra.push({ code: "A07", msg: "the audit report's `<details>` block is never closed with `</details>`" });
-    if (trailing) extra.push({ code: "A07", msg: "nothing may follow the closing `</details>` of the audit report" });
-    const a = checkAuthorReport(author, { ...r, lines: audit.split("\n") }, opts);
-    extra.push(...a.errors);
-    r.label = a.label;
-  }
-  r.errors = [...extra, ...r.errors];
-  r.ok = r.errors.length === 0;
-  return r;
-}
+// The GitHub review event each verdict is posted with (REST API `event`).
+export const GITHUB_EVENT = {
+  APPROVE: "APPROVE",
+  "APPROVE WITH SUGGESTIONS": "APPROVE",
+  "REQUEST CHANGES": "REQUEST_CHANGES",
+  "BLOCKED – PENDING VALIDATION": "COMMENT",
+  "BLOCKED – PENDING DECISION": "COMMENT",
+};
+export const MAX_FINDING_LINES = 4;
 
 function finish({ errors, verdict, owner, findings, traceEvents }) {
   if (traceEvents) {
     const end = traceEvents.filter((e) => e.event === "run.end").at(-1);
     if (!end) errors.push({ code: "T01", msg: "the trace has no run.end for this run" });
     else {
-      const traced = end.data.status === "not-performed" ? "not-performed" : end.data.verdict;
+      const traced = end.data.status === "not-performed" ? "not-performed" : normalizeVerdict(end.data.verdict);
       if (traced !== verdict) errors.push({ code: "T02", msg: `trace verdict \`${traced}\` ≠ report verdict \`${verdict}\`` });
       if (verdict !== "not-performed" && end.data.owner && end.data.owner !== owner) errors.push({ code: "T03", msg: `trace owner \`${end.data.owner}\` ≠ report owner \`${owner}\`` });
     }
@@ -381,11 +358,11 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     }
     external = suppliedFindingIds(json);
   }
-  const r = checkResponse(text, { traceEvents, external });
+  const r = checkReport(text, { traceEvents, external });
   if (args.includes("--json")) console.log(JSON.stringify(r, null, 2));
   else {
     for (const e of r.errors) console.log(`ERROR ${e.code}: ${e.msg}`);
-    console.log(r.ok ? `OK: verdict \`${r.verdict}\`${r.label ? ` (${r.label})` : ""}, owner \`${r.owner ?? "-"}\`, ${r.findings.length} finding(s)` : `${r.errors.length} error(s) — fix them and re-run before emitting the response`);
+    console.log(r.ok ? `OK: verdict \`${r.verdict}\`, owner \`${r.owner ?? "-"}\`, ${r.findings.length} finding(s)` : `${r.errors.length} error(s) — fix them and re-run before emitting the response`);
   }
   process.exit(r.ok ? 0 : 1);
 }
