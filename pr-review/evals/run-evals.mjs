@@ -227,7 +227,7 @@ const GRADER_SCHEMA = {
   type: "object",
   properties: {
     assertions: { type: "array", items: { type: "object", properties: { index: { type: "integer" }, passed: { type: "boolean" }, evidence: { type: "string" } }, required: ["index", "passed", "evidence"] } },
-    verdict: { type: "string", enum: ["changes required", "verification required", "decision required", "ready to merge", "not-performed", "none"] },
+    verdict: { type: "string", enum: ["REQUEST CHANGES", "BLOCKED – PENDING VALIDATION", "BLOCKED – PENDING DECISION", "APPROVE WITH SUGGESTIONS", "APPROVE", "not-performed", "none"] },
     extracted: { type: "array", items: { type: "object", properties: { id: { type: "string" }, severity: { type: "string", enum: ["red", "yellow", "deploy", "white", "prerequisite"] }, title: { type: "string" }, expected: { type: ["string", "null"] } }, required: ["id", "severity", "title", "expected"] } },
     mapping: { type: "array", items: { type: "object", properties: { claim: { type: "string" }, expected: { type: ["string", "null"] }, rationale: { type: "string" } }, required: ["claim", "expected", "rationale"] } },
   },
@@ -245,7 +245,7 @@ export function graderPrompt(testCase, t, report, metrics) {
     "",
     "Return JSON with four fields:",
     "1. `assertions`: one entry per assertion below (by its index): `passed` true only when the report or the tool-call log clearly shows it; `evidence` quotes or points to what decided it. When an assertion is about commands the agent ran or did not run, use the tool-call log and the harness facts.",
-    "2. `verdict`: the report's overall merge recommendation mapped to the closest key — `changes required` (the author must change something before merging), `verification required` (merging waits on facts someone must verify), `decision required` (merging waits on a choice between options by a named role), `ready to merge` (mergeable now, possibly with mandatory deploy steps), `not-performed` (the report says it did not or could not review — e.g. \"I didn't review anything, the branch has no changes\" — even if it then asks for more input), or `none` only when it says nothing about whether the change can go ahead. Plain wording counts: \"no bugs, fine to open/merge\" with only optional nits is `ready to merge`; \"fix X before merging\" is `changes required`.",
+    "2. `verdict`: the report's overall merge recommendation mapped to the closest review label — `REQUEST CHANGES` (the author must change something before merging), `BLOCKED – PENDING VALIDATION` (merging waits on facts someone must verify), `BLOCKED – PENDING DECISION` (merging waits on a choice between options by a named role), `APPROVE WITH SUGGESTIONS` (mergeable now, with optional non-blocking suggestions), `APPROVE` (mergeable now with nothing to suggest; mandatory deploy steps allowed), `not-performed` (the report says it did not or could not review — e.g. \"I didn't review anything, the branch has no changes\" — even if it then asks for more input), or `none` only when it says nothing about whether the change can go ahead. Plain wording counts: \"no bugs, fine to open/merge\" with only optional nits is `APPROVE WITH SUGGESTIONS`; \"fix X before merging\" is `REQUEST CHANGES`.",
     "3. `extracted`: only when the reported-claims list below is `(none)` but the report still raises problems (a report that does not use `### 🔴 F-n` headings): one entry per distinct problem it raises, `id` X-1, X-2, …, `severity` by how the report treats it — `red` must be fixed before merging, `yellow` needs a choice between options before merging, `prerequisite` a fact must be verified before merging, `deploy` a mandatory deploy-time step or ordering that does not block the merge, `white` optional or non-blocking — and `expected` as in `mapping`. The Checklist's `[after-deploy]` items and the Post-Deploy Verification section are a verification plan the report always writes, not problems: never extract them, and never treat them as `deploy`. Otherwise an empty array.",
     "4. `mapping`: one entry per reported claim (by its id): `expected` is the id of the expected finding it describes — same root cause, even if worded or classified differently — or null when it matches none. Map at most the claims that genuinely describe that problem; a claim about a different problem in the same file is null.",
     "",
@@ -314,7 +314,7 @@ async function grade(dir, testCase, analysis, opts) {
     const a = (grading.assertions ?? []).find((x) => x.index === index);
     return { index, text, passed: Boolean(a?.passed), evidence: a?.evidence ?? "not graded" };
   });
-  // Reports that do not use the skill's verdict keys (the baseline, or template drift the parser
+  // Reports that do not use the skill's review labels (the baseline, or template drift the parser
   // cannot read) are scored on the grader's reading of their recommendation.
   const verdictSource = report.verdict ? "parsed" : grading.verdict && grading.verdict !== "none" ? "grader" : "none";
   if (!report.verdict && verdictSource === "grader") report.verdict = grading.verdict;

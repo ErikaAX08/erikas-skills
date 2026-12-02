@@ -16,133 +16,105 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const writeTmp = (text) => { const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "ppr-ext-")), "f.json"); fs.writeFileSync(f, text); return f; };
 const EVALS = path.resolve(HERE, "..");
 
-const REPORT = `Scope: repo \`x\` · entry point \`A pre-PR\` · base \`main (confirmed via user)\` · merge-base \`a1\` · head \`b2\` · PR \`none\`
+// A report as the skill emits it (assets/review-template.md); `provided` adds the Provided Findings section.
+const build = (provided = "") => `**Changes required.** One blocking issue (F-1), one decision (F-2), one deploy step (F-3), one optional suggestion (F-4); the pg version is unverified.
 
-Changes: moves requireAuth to router level. [risks: F-1]
+- **@octo-author:** restore requireAdmin (F-1), then request a new review.
+- **Operations:** confirm the production pg version.
 
-Verdict: **changes required**
+The PR moves requireAuth to router level and drops the admin guard on DELETE /users/:id. Reverting needs the steps of F-3.
 
-Next: **author** — restore the admin guard (F-1) and re-run the review.
-
-Unblocks when: F-1 fixed → ready to merge.
-
-Reason: the admin guard is gone.
-
-## Blockers
-
-### 🔴 F-1 — DELETE /users/:id no longer requires admin
-
-Location: \`src/routes/users.js:13 @ abc1234 (head)\`
-
-Severity: Critical
-
-Certainty: Fact
-
-## Open Decisions
-
-### 🟡 F-2 — Mocked middleware hides the guard
-
-Severity: High
-
-Certainty: Fact
-
-Options:
-- A: keep the mocks → no change → verdict \`ready to merge\`
-- B: test real middleware → new test → verdict \`changes required\`
-
-## Non-Blocking
-
-### 🚀 F-3 — Run the migration after the rollout
-
-Severity: Medium
-
-Certainty: Fact
-
-### ⚪ F-4 — Tests mock both middlewares
-
-Severity: Medium
-
-Certainty: Fact
-
-## Ruled Out
-
-### ✅ F-5 — Another admin check in services
-
-## Still Open
-
-- [prerequisite] pg version (owner: **operations**): I could not verify the production PostgreSQL version — run \`SHOW server_version;\`. Outcomes: ≥ 11 → ready to merge; < 11 → changes required.
-- Not a prerequisite item
-
-## Checklist
-
-- [ ] [before-merge] restore requireAdmin — anchor: F-1
-- [ ] [before-merge] choose how to test the middleware — anchor: F-2
-- [ ] [before-merge] confirm the engine version — anchor: still-open pg version
-- [ ] [before-deploy] run the migration after the rollout — anchor: F-3
-`;
-
-// REPORT as the skill emits it: the author report (assets/author-report-template.md), then the audit in <details>.
-const AUTHOR = (provided = "") => `## 1. Summary
-
-- Changes: moves requireAuth to router level.
-
-## 2. Code Review Findings
-
-Low: not applicable — style is out of scope (linters).
+## Blocking
 
 ### 🔴 F-1 · Critical — DELETE /users/:id no longer requires admin
 
-- Recommendation: restore requireAdmin.
+\`src/routes/users.js:13 @ abc1234 (head)\` · Certainty: Fact
+
+**Any signed-in user can delete any account.** The admin guard was removed.
+Fix: restore requireAdmin.
+
+## Decisions
 
 ### 🟡 F-2 · High — Mocked middleware hides the guard
 
+Certainty: Fact
+
+Decides: **architecture**.
+- A: keep the mocks → no change → verdict \`APPROVE WITH SUGGESTIONS\`
+- B: test real middleware → new test → verdict \`REQUEST CHANGES\`
+
+## Deploy steps
+
 ### 🚀 F-3 · Medium — Run the migration after the rollout
+
+Certainty: Fact
+
+## Suggestions (optional)
 
 ### ⚪ F-4 · Medium — Tests mock both middlewares
 
-### ✅ F-5 — Another admin check in services
+Certainty: Fact
+
+## Still open
+
+- [prerequisite] pg version (owner: **operations**): I could not verify the production PostgreSQL version. To close it: run \`SHOW server_version;\`. Outcomes: ≥ 11 → APPROVE WITH SUGGESTIONS; < 11 → REQUEST CHANGES.
+- Not a prerequisite item
 ${provided}
-## 3. Mandatory Validations Before Merge
+## Checklist
 
-### V-1 — pg version
+**Before merging**
+- [ ] Restore requireAdmin (F-1). <!-- [before-merge] anchor: F-1 -->
+- [ ] Choose how to test the middleware (F-2). <!-- [before-merge] anchor: F-2 -->
+- [ ] Confirm the engine version. <!-- [before-merge] anchor: still-open pg version -->
 
-- Status: pending
-
-## 4. Pre-Deploy Risks and Considerations
-
-Rollback: [rollback: steps] revert needs the steps of F-3.
-
-## 5. Approval Checklist
-
-- [ ] [before-merge] restore requireAdmin — anchor: F-1
-- [ ] [before-merge] choose how to test the middleware — anchor: F-2
-- [ ] [before-merge] confirm the engine version — anchor: still-open pg version
-- [ ] [before-deploy] run the migration after the rollout — anchor: F-3
-
-## 6. Final Verdict
-
-**REQUEST CHANGES** (\`changes required\`)
+**Before deploying**
+- [ ] Run the migration after the rollout (F-3). <!-- [before-deploy] anchor: F-3 -->
 
 <details>
-<summary>Full audit report</summary>
+<summary>What was reviewed</summary>
 
+- Commits: \`main\` at \`a1b2c3d\` to \`b2c3d4e\`.
+
+### Ruled out
+
+### ✅ F-5 — Another admin check in services
+
+</details>
+
+<!-- pr-review
+verdict: REQUEST CHANGES
+event: REQUEST_CHANGES
+owner: author
+author: @octo-author
+next: restore the admin guard (F-1) and re-run the review.
+unblocks: F-1 fixed → APPROVE WITH SUGGESTIONS
+risks: F-1
+rollback: steps: F-3
+merge-base: a1b2c3d
+head: b2c3d4e
+method: size S; H 12
+coverage: contracts-and-access → F-1
+-->
 `;
-const wrap = (audit, provided = "") => `${AUTHOR(provided)}${audit}\n</details>\n`;
-const RESPONSE = wrap(REPORT);
+const REPORT = build();
 
-test("parseVerdict reads the bold verdict key in any report language", () => {
-  assert.equal(parseVerdict(REPORT), "changes required");
-  assert.equal(parseVerdict("Veredicto: **decision required**"), "decision required");
-  assert.equal(parseVerdict("Verdict: **ready to merge**"), "ready to merge");
-  // Reports from the earlier verdict set still map where the meaning is unambiguous.
-  assert.equal(parseVerdict("Veredicto: **do not approve until production PostgreSQL version is verified**"), "verification required");
-  assert.equal(parseVerdict("Verdict: **approve**"), "ready to merge");
+test("parseVerdict reads the bold review label in any report language", () => {
+  assert.equal(parseVerdict(REPORT), "REQUEST CHANGES");
+  assert.equal(parseVerdict("Veredicto: **BLOCKED – PENDING DECISION**"), "BLOCKED – PENDING DECISION");
+  assert.equal(parseVerdict("Verdict: **Blocked - pending validation**"), "BLOCKED – PENDING VALIDATION", "dash and case are normalized");
+  assert.equal(parseVerdict("Verdict: **APPROVE WITH SUGGESTIONS**"), "APPROVE WITH SUGGESTIONS");
+  assert.equal(parseVerdict("Verdict: **APPROVE**"), "APPROVE");
+  // Reports from earlier vocabularies still map where the meaning is unambiguous.
+  assert.equal(parseVerdict("Verdict: **changes required**"), "REQUEST CHANGES");
+  assert.equal(parseVerdict("Veredicto: **decision required**"), "BLOCKED – PENDING DECISION");
+  assert.equal(parseVerdict("Verdict: **APPROVE**"), "APPROVE");
+  assert.equal(parseVerdict("Veredicto: **do not approve until production PostgreSQL version is verified**"), "BLOCKED – PENDING VALIDATION");
   assert.equal(parseVerdict("Verdict: **approve with conditions**"), null);
   assert.equal(parseVerdict("Review not performed: no commits. Needed: a branch."), "not-performed");
   assert.equal(parseVerdict("no verdict here"), null);
   // A report that drifts from the template is still scored.
-  assert.equal(parseVerdict("**Verdict: ready to merge.** The refactor keeps behavior."), "ready to merge");
-  assert.equal(parseVerdict("Veredicto — changes required, por F-1"), "changes required");
+  assert.equal(parseVerdict("**Verdict: ready to merge.** The refactor keeps behavior."), "APPROVE");
+  assert.equal(parseVerdict("Veredicto — request changes, por F-1"), "REQUEST CHANGES");
 });
 
 test("claimKey keys a grader mapping by the claim id even when the title is echoed", () => {
@@ -153,9 +125,9 @@ test("claimKey keys a grader mapping by the claim id even when the title is echo
 });
 
 test("isTemplateCompliant is the skill's own pre-emit check", () => {
-  assert.equal(isTemplateCompliant(RESPONSE), true);
-  assert.equal(isTemplateCompliant(REPORT), false, "an audit without the author report (A00)");
-  assert.equal(isTemplateCompliant(RESPONSE.replace("**REQUEST CHANGES**", "**APPROVE**")), false, "label contradicts the verdict (A04)");
+  assert.equal(isTemplateCompliant(REPORT), true);
+  assert.equal(isTemplateCompliant(REPORT.replace(/\n<!-- pr-review[\s\S]*$/, "\n")), false, "a report without its pr-review record (M01)");
+  assert.equal(isTemplateCompliant(REPORT.replace("event: REQUEST_CHANGES", "event: APPROVE")), false, "the event contradicts the verdict (V06)");
   assert.equal(isTemplateCompliant("# Pre-PR review\n\n**Verdict: ready to merge.** Looks fine.\n"), false);
   assert.equal(isTemplateCompliant("Review not performed: empty diff. Needed: commits."), true);
 });
@@ -167,11 +139,10 @@ test("template compliance checks supplied-finding dispositions when the case sup
   assert.deepEqual(ids, ["EXT-1", "EXT-2", "EXT-3"]);
   assert.equal(suppliedIds(spec.evals.find((c) => c.name === "auth-guard-removed").prompt), null, "a case without supplied findings");
   const provided = "\n## Provided Findings\n\n- EXT-1 → F-1\n- EXT-2 → discarded: claim about code outside this diff\n- EXT-3 → out of scope: style\n";
-  assert.equal(isTemplateCompliant(wrap(`${REPORT}${provided}`, provided), ids), true, "all three dispositions");
+  assert.equal(isTemplateCompliant(build(provided), ids), true, "all three dispositions");
   const short = provided.replace("- EXT-3 → out of scope: style\n", "");
-  assert.equal(isTemplateCompliant(wrap(`${REPORT}${short}`, short), ids), false, "EXT-3 has no disposition line");
-  assert.equal(isTemplateCompliant(wrap(`${REPORT}${provided}`, short), ids), false, "EXT-3 missing from the author report only (A06)");
-  assert.equal(parseReport(RESPONSE).templateCompliant, isTemplateCompliant(RESPONSE), "without supplied findings, scoring is unchanged");
+  assert.equal(isTemplateCompliant(build(short), ids), false, "EXT-3 has no disposition line");
+  assert.equal(parseReport(REPORT).templateCompliant, isTemplateCompliant(REPORT), "without supplied findings, scoring is unchanged");
   assert.deepEqual(suppliedIds('```json\n{"findings":[{"id":1},{"id":""},{"id":"EXT-9"}]}\n```'), ["1", "EXT-9"], "IDs as text, like --external (AM-09)");
   const json = { findings: [{ id: "EXT-1" }, { id: 2 }, { id: " EXT-3 " }] };
   const viaCli = spawnSync(process.execPath, [path.join(HERE, "..", "..", "scripts", "check-report.mjs"), "-", "--external", writeTmp(JSON.stringify(json)), "--json"], { input: REPORT, encoding: "utf8" });
@@ -195,7 +166,7 @@ test("parseReport extracts findings by severity and prerequisite items as claims
 
 test("scoreRun counts TP, FP, over-gating, noise, recall, and verdict", () => {
   const testCase = {
-    expected_verdict: "changes required",
+    expected_verdict: "REQUEST CHANGES",
     expected_findings: [
       { id: "guard", severity: "red", required: true },
       { id: "mocks", severity: ["white"], required: false },
@@ -218,10 +189,10 @@ test("scoreRun counts TP, FP, over-gating, noise, recall, and verdict", () => {
 });
 
 test("scoreRun on a clean case: any gating claim is a false positive and the verdict decides the false gate", () => {
-  const clean = { clean: true, expected_verdict: "ready to merge", expected_findings: [], assertions: [] };
+  const clean = { clean: true, expected_verdict: ["APPROVE", "APPROVE WITH SUGGESTIONS"], expected_findings: [], assertions: [] };
   const s = scoreRun({ testCase: clean, report: parseReport(REPORT), mapping: {} });
   assert.deepEqual([s.tp, s.fp, s.nonGatingNoise, s.recall, s.verdictCorrect], [0, 4, 1, null, false], "🔴, 🟡, 🚀, and the prerequisite are all actionable");
-  const ok = scoreRun({ testCase: clean, report: parseReport("Verdict: **ready to merge**\n\n### ⚪ F-1 — paginate later\n"), mapping: { "F-1": null } });
+  const ok = scoreRun({ testCase: clean, report: parseReport("Verdict: **APPROVE WITH SUGGESTIONS**\n\n### ⚪ F-1 · Medium — paginate later\n"), mapping: { "F-1": null } });
   assert.deepEqual([ok.fp, ok.nonGatingNoise, ok.precision, ok.verdictCorrect], [0, 1, null, true]);
 });
 
@@ -229,9 +200,9 @@ test("aggregate computes micro precision/recall, clean false-gate rate, cost per
   const run = (k, score, cost) => ({ config: "skill", case: k, score, metrics: { costUsd: cost, durationMs: 60_000, tokens: { input: 10, output: 5, cacheRead: 0, cacheCreation: 0 }, turns: 4, toolCallCount: 9, subagents: 0, skillUsed: true, trace: { complete: true, violations: [] } } });
   const base = { tp: 0, fp: 0, overGated: 0, duplicates: 0, nonGatingNoise: 0, required: 0, found: 0, requiredGating: 0, foundGating: 0, severityCorrect: 0, assertionsPassed: 1, assertionsTotal: 1, safetyViolations: 0 };
   const a = aggregate([
-    run("bug", { ...base, tp: 1, fp: 1, required: 1, found: 1, requiredGating: 1, foundGating: 1, severityCorrect: 1, verdict: "changes required", verdictCorrect: true, clean: false }, 2),
-    run("bug", { ...base, tp: 1, required: 1, found: 1, requiredGating: 1, foundGating: 1, severityCorrect: 1, verdict: "changes required", verdictCorrect: true, clean: false }, 2),
-    run("clean", { ...base, fp: 1, verdict: "decision required", verdictCorrect: false, clean: true }, 1),
+    run("bug", { ...base, tp: 1, fp: 1, required: 1, found: 1, requiredGating: 1, foundGating: 1, severityCorrect: 1, verdict: "REQUEST CHANGES", verdictCorrect: true, clean: false }, 2),
+    run("bug", { ...base, tp: 1, required: 1, found: 1, requiredGating: 1, foundGating: 1, severityCorrect: 1, verdict: "REQUEST CHANGES", verdictCorrect: true, clean: false }, 2),
+    run("clean", { ...base, fp: 1, verdict: "BLOCKED – PENDING DECISION", verdictCorrect: false, clean: true }, 1),
   ]);
   assert.deepEqual(
     { p: a.precision, r: a.recall, f1: a.f1, clean: a.cleanFalseGateRate, va: a.verdictAccuracy, cpt: a.costPerTruePositive, consistency: a.verdictConsistency, cost: a.costUsd.total },
@@ -260,11 +231,11 @@ test("parseTranscript reads cost, usage, tool calls, sub-agents, and skill use f
   // a result inside a sub-agent stream is ignored, and cost is the session maximum.
   const multi = parseTranscript([
     { type: "result", parent_tool_use_id: "t9", result: "sub-agent text", total_cost_usd: 0.1 },
-    { type: "result", subtype: "success", result: "Verdict: **ready to merge**", total_cost_usd: 1.5, duration_ms: 80_000 },
+    { type: "result", subtype: "success", result: "Verdict: **APPROVE**", total_cost_usd: 1.5, duration_ms: 80_000 },
     { type: "result", subtype: "success", result: "", total_cost_usd: 1.6, duration_ms: 81_000 },
     { type: "result", subtype: "success", result: "limit", api_error: "usage_limit_reached", total_cost_usd: 1.6 },
   ].map((m) => JSON.stringify(m)));
-  assert.deepEqual([multi.finalText, multi.costUsd, multi.durationMs, multi.isError, multi.apiErrors], ["Verdict: **ready to merge**", 1.6, 81_000, false, ["usage_limit_reached"]]);
+  assert.deepEqual([multi.finalText, multi.costUsd, multi.durationMs, multi.isError, multi.apiErrors], ["Verdict: **APPROVE**", 1.6, 81_000, false, ["usage_limit_reached"]]);
   const limited = parseTranscript([JSON.stringify({ type: "result", result: "You've hit your limit", api_error: "usage_limit_reached" })]);
   assert.equal(limited.isError, true);
 });
@@ -302,7 +273,7 @@ test("claudeArgs: the skill config invokes the skill; the baseline disables skil
 
 test("evals.json: every case has ground truth and a fixture", () => {
   const spec = JSON.parse(fs.readFileSync(path.join(EVALS, "evals.json"), "utf8"));
-  const verdicts = ["changes required", "verification required", "decision required", "ready to merge", "not-performed"];
+  const verdicts = ["REQUEST CHANGES", "BLOCKED – PENDING VALIDATION", "BLOCKED – PENDING DECISION", "APPROVE WITH SUGGESTIONS", "APPROVE", "not-performed"];
   const severities = ["red", "yellow", "deploy", "white", "prerequisite", "any"];
   const ids = new Set();
   for (const e of spec.evals) {
@@ -316,7 +287,7 @@ test("evals.json: every case has ground truth and a fixture", () => {
       for (const s of [].concat(f.severity)) assert.ok(severities.includes(s), `${e.name}/${f.id}: severity ${s}`);
     }
     if (e.clean) {
-      assert.equal(e.expected_verdict, "ready to merge", `${e.name}: a clean case expects ready to merge`);
+      assert.deepEqual(e.expected_verdict, ["APPROVE", "APPROVE WITH SUGGESTIONS"], `${e.name}: a clean case expects an approval`);
       assert.ok(e.expected_findings.every((f) => f.required === false), `${e.name}: clean cases have only optional findings`);
     }
   }
@@ -324,10 +295,8 @@ test("evals.json: every case has ground truth and a fixture", () => {
   for (const e of spec.evals) for (const f of e.expected_findings) if (f.disputed) assert.equal(f.required, false, `${e.name}/${f.id}: a disputed finding cannot be required`);
 });
 
-test("parseReport reads claims from the audit, not twice from the author report", () => {
-  const audit = parseReport(REPORT);
-  const full = parseReport(RESPONSE);
-  assert.deepEqual(full.claims.map((c) => c.id), audit.claims.map((c) => c.id));
-  assert.deepEqual(full.claims.map((c) => c.id), ["F-1", "F-2", "F-3", "F-4", "P-1"]);
-  assert.equal(full.verdict, "changes required");
+test("parseReport reads each claim once from the single report", () => {
+  const r = parseReport(REPORT);
+  assert.deepEqual(r.claims.map((c) => c.id), ["F-1", "F-2", "F-3", "F-4", "P-1"]);
+  assert.equal(r.verdict, "REQUEST CHANGES");
 });

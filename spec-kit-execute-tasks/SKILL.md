@@ -137,7 +137,7 @@ Record these decisions, each with a one- or two-sentence `rationale` citing its 
 - `parallelism` — sequential or parallel, and which stories, with the independence evidence
 - `probe` — each `[SONDA]`: `value` confirmed / refuted, `ids` the task and `PL-D##`/`RS-##`
 - `closure` — each active `[CIERRE]` walk or re-walk: held / failed
-- `verdict-route` — each review gate: `value` the literal verdict key, `rationale` how each item was routed; plus a `finding` per `🔴`/`🟡`
+- `verdict-route` — each review gate: `value` the literal review label, `rationale` how each item was routed; plus a `finding` per `🔴`/`🟡`
 - a `check` with `tool: validation` for every `Validación` that failed (passes are already recorded as `[x]`)
 
 If logging is off (`RUN_LOG: off`), continue normally.
@@ -328,17 +328,18 @@ the stories under review need, not as long as the history of previous gates.
 
 ## Review Verdict Handling
 
-`pr-review` emits exactly one of these verdict keys, byte-identical in every language — match
-them literally. Each verdict also names its owner (`Next:`) and an outcome map (`Unblocks when:`)
-that says which verdict each pending result leads to; follow the map instead of re-interpreting
-the findings:
+`pr-review` emits exactly one of these review labels on the `verdict:` line of the
+`<!-- pr-review -->` record that closes its report, byte-identical in every language — match them
+literally (a hyphen instead of the en dash is the same label). The record also names the
+owner (`owner:`) and an outcome map (`unblocks:`) that says which label each pending result
+leads to; follow the map instead of re-interpreting the findings:
 
 | Verdict | What this skill does |
 | --- | --- |
-| `ready to merge` | The gate passes. Every `amendments.md` entry in `executed` status whose tasks this gate covered becomes `verified`. When the report has a Deploy Plan (`🚀` items), carry its steps, in order, into the completion report's `NEXT` — they are mandatory deploy instructions, not optional notes. |
-| `decision required` | Each `🟡` needs a recorded decision before the gate counts as passed. Present the `🟡` items together with the options the report lists; for each, the user either accepts the option that leads to `ready to merge` as-is (→ `spec-kit-amend-artifacts` records it with `Layer: none`, `Status: accepted`) or decides a change (→ `spec-kit-amend-artifacts` applies it). Never leave a `🟡` decided only in chat. Once every `🟡` is decided toward `ready to merge`, covered `executed` entries become `verified`, as for `ready to merge`. |
-| `verification required` | Obtain each named verification (a probe, a test, an authorized read). Follow the outcome map: a result that leads to `ready to merge` → re-run the gate; one that leads to `changes required` → treat it as `changes required`. |
-| `changes required` | Each `🔴` is a change to decide and apply through `spec-kit-amend-artifacts`, then execute the resulting tasks and re-run the gate. |
+| `APPROVE` / `APPROVE WITH SUGGESTIONS` | The gate passes. Every `amendments.md` entry in `executed` status whose tasks this gate covered becomes `verified`. When the report has deploy steps (`🚀` items), carry its steps, in order, into the completion report's `NEXT` — they are mandatory deploy instructions, not optional notes. `⚪` suggestions go to `NEXT` as optional follow-ups. |
+| `BLOCKED – PENDING DECISION` | Each `🟡` needs a recorded decision before the gate counts as passed. Present the `🟡` items together with the options the report lists; for each, the user either accepts the option that leads to an approval as-is (→ `spec-kit-amend-artifacts` records it with `Layer: none`, `Status: accepted`) or decides a change (→ `spec-kit-amend-artifacts` applies it). Never leave a `🟡` decided only in chat. Once every `🟡` is decided toward an approval, covered `executed` entries become `verified`, as for `APPROVE`. |
+| `BLOCKED – PENDING VALIDATION` | Obtain each named verification (a probe, a test, an authorized read). Follow the outcome map: a result that leads to an approval → re-run the gate; one that leads to `REQUEST CHANGES` → treat it as `REQUEST CHANGES`. |
+| `REQUEST CHANGES` | Each `🔴` is a change to decide and apply through `spec-kit-amend-artifacts`, then execute the resulting tasks and re-run the gate. |
 
 Feedback upstream, in every case: if a finding shows a feature is incomplete or a deferral is
 unsafe, report it as a Safe Deferral misclassification toward `spec-kit-generate-plan` (an
@@ -410,7 +411,7 @@ Report:
   worktree created, how it was integrated (cherry-picked / conflict → re-run sequentially), and
   confirmation that it was removed.
 - `COMMITS`: list of commits made, each with its `git-commits`-formatted message.
-- `PR_REVIEW`: every gate run (story or final), its verdict key, how each `🔴`/`🟡`/`X` was
+- `PR_REVIEW`: every gate run (story or final), its review label, how each `🔴`/`🟡`/`X` was
   routed (amendment ID or `Layer: none`), and any Safe Deferral misclassification or refuted
   `PL-D##` premise reported upstream.
 - `PROBES`: `[SONDA]` tasks run, each confirmed or refuted, or "none".

@@ -25,11 +25,11 @@ State the mode and the lenses used in the report (see the `Method` line of the t
 
 ## 2. Roles and Authority
 
-| Role            | Count                         | Owns                                                                                                               |
-| --------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| **Lead**        | 1 (the agent running the skill) | Phases 1–2, the review packet, dispatch, merging, interaction analysis, classification (Phase 7), verdict (Phase 8), every external-system access |
-| **Lens reviewer** | 1–6, parallel (one per activated lens) | Phases 3–6 inside one lens; returns candidate findings only                                                        |
-| **Verifier**    | 1 per 🔴/🟡 candidate (batched) | Tries to refute one candidate with fresh context; returns `CONFIRMED`, `REFUTED`, or `UNRESOLVED`                 |
+| Role              | Count                                  | Owns                                                                                                                                              |
+| ----------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Lead**          | 1 (the agent running the skill)        | Phases 1–2, the review packet, dispatch, merging, interaction analysis, classification (Phase 7), verdict (Phase 8), every external-system access |
+| **Lens reviewer** | 1–6, parallel (one per activated lens) | Phases 3–6 inside one lens; returns candidate findings only                                                                                       |
+| **Verifier**      | 1 per 🔴/🟡 candidate (batched)        | Tries to refute one candidate with fresh context; returns `CONFIRMED`, `REFUTED`, or `UNRESOLVED`                                                 |
 
 Hard boundaries:
 
@@ -54,15 +54,15 @@ which encodes the `Activated by` column below as path patterns over the source f
 though noise, activate `release-and-ops`), plus any lens the lead adds for content the path cannot
 show (`SKILL.md` §1, Activated lens). Each lens maps to sections of `references/risk-checklist.md`.
 
-| Lens                     | Activated by                                                                         | Checklist sections                         |
-| ------------------------ | ------------------------------------------------------------------------------------ | ------------------------------------------ |
-| `contracts-and-access`   | Routes, controllers, handlers, DTOs, OpenAPI, SDKs, middleware, guards, roles        | APIs and Contracts; Auth and Permissions; Security and Secrets (boundary part) |
-| `data-and-migrations`    | Migrations, schemas, ORM models, repositories, raw SQL, seeds, backfills             | Database and Migrations |
-| `async-and-integrations` | Jobs, workers, queues, events, webhooks, schedulers, HTTP clients, payment providers | Jobs, Queues, and Events; External Integrations and Payments; Privacy and Data Protection (third-party part) |
-| `flow-and-state`         | Services, domain logic, state machines, transactions, caches                         | Architecture and Flow; Performance and Cost (hot-path part) |
-| `frontend`               | Components, routing, client state, API clients, analytics                            | Frontend; Privacy and Data Protection (client-data part) |
+| Lens                     | Activated by                                                                                                                                                                                                                | Checklist sections                                                                                                                                                                                                                     |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `contracts-and-access`   | Routes, controllers, handlers, DTOs, OpenAPI, SDKs, middleware, guards, roles                                                                                                                                               | APIs and Contracts; Auth and Permissions; Security and Secrets (boundary part)                                                                                                                                                         |
+| `data-and-migrations`    | Migrations, schemas, ORM models, repositories, raw SQL, seeds, backfills                                                                                                                                                    | Database and Migrations                                                                                                                                                                                                                |
+| `async-and-integrations` | Jobs, workers, queues, events, webhooks, schedulers, HTTP clients, payment providers                                                                                                                                        | Jobs, Queues, and Events; External Integrations and Payments; Privacy and Data Protection (third-party part)                                                                                                                           |
+| `flow-and-state`         | Services, domain logic, state machines, transactions, caches                                                                                                                                                                | Architecture and Flow; Performance and Cost (hot-path part)                                                                                                                                                                            |
+| `frontend`               | Components, routing, client state, API clients, analytics                                                                                                                                                                   | Frontend; Privacy and Data Protection (client-data part)                                                                                                                                                                               |
 | `release-and-ops`        | Feature flags, config, env vars (paths, or an environment-variable read in the changed lines), secrets handling, Dockerfiles, IaC, cloud policies, CI/CD, logging, metrics, deploy scripts, dependency manifests, lockfiles | Feature Flags; Security and Secrets (secret-handling part); Environment and Configuration; Containers; CI/CD Pipelines; Infrastructure as Code; Cloud Permissions; Observability and Operations; Deployment and Rollback; Dependencies |
-| `tests`                  | Any changed file of class functional, refactor, migration, config/flag, or dependency (`SKILL.md` Phase 1) | Phase 6 of `SKILL.md`                      |
+| `tests`                  | Any changed source or test file (a lockfile-only or docs-only change does not activate it)                                                                                                                                  | Phase 6 of `SKILL.md`                                                                                                                                                                                                                  |
 
 Rules:
 
@@ -107,7 +107,7 @@ their location (`file:line`) without copying their values.
 
 1. Fill `assets/reviewer-brief.md` once per lens: lens name, files and flows in focus, checklist
    sections, packet path, language, test assignment (default `none — lead runs tests
-   serially` unless a lens is explicitly assigned isolated tests), and the absolute path of this skill so the reviewer can open
+serially` unless a lens is explicitly assigned isolated tests), and the absolute path of this skill so the reviewer can open
    `references/risk-checklist.md`. Replace every `<placeholder>`; a sub-agent cannot ask you what
    one meant. SHAs in the brief are the packet's merge-base and head SHAs, never branch names.
 2. Dispatch all lens reviewers in the same turn so they run in parallel. Use the host's sub-agent
@@ -122,7 +122,7 @@ their location (`file:line`) without copying their values.
 ## 6. Verification Pass
 
 Every candidate a reviewer proposes as `🔴` or `🟡` goes to a verifier before classification.
-`⚪` candidates are checked by the lead directly. Under `R` (`SKILL.md` §4, independent
+`🚀` and `⚪` candidates are checked by the lead directly. Under `R` (`SKILL.md` §4, independent
 verification) this pass also runs in single-agent mode, and each proposed `🔴` goes to two
 verifiers that do not see each other; it stays `🔴` only when neither returns `REFUTED`.
 
@@ -142,6 +142,7 @@ verifiers that do not see each other; it stays `🔴` only when neither returns 
    Alongside the status, the verifier answers the severity rubric of `SKILL.md` Phase 7
    (exposure, window, reversibility) when the claim depends on timing, versions, or a new input,
    and returns `severity_correction` when the proposed severity does not survive it.
+
 4. The lead decides on disagreement. Re-read the cited code; do not count votes. When the lead's
    reading settles the question with cited evidence, that evidence decides. When it does not, the
    candidate is treated as `UNRESOLVED` and routed by `SKILL.md` Phase 7 rule 6, naming what would
@@ -185,4 +186,4 @@ trace themselves.
 - Dispatching every lens on every diff.
 - Letting a verifier see the reviewer's argument; it anchors instead of testing.
 - Letting a sub-agent query production "just to check".
-- Reporting `ready to merge` while a lens result is missing.
+- Reporting `APPROVE` or `APPROVE WITH SUGGESTIONS` while a lens result is missing.

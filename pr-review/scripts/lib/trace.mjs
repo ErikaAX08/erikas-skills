@@ -23,7 +23,13 @@ export const EVENTS = {
   "run.end": ["status"],
 };
 
-export const VERDICTS = ["changes required", "verification required", "decision required", "ready to merge"];
+// The verdict is one review label (SKILL.md Phase 8), printed and traced verbatim. Both BLOCKED labels use an en dash;
+// normalizeVerdict accepts a hyphen or em dash and any spacing around it.
+export const VERDICTS = ["REQUEST CHANGES", "BLOCKED – PENDING VALIDATION", "BLOCKED – PENDING DECISION", "APPROVE WITH SUGGESTIONS", "APPROVE"];
+export function normalizeVerdict(v) {
+  if (typeof v !== "string") return v;
+  return v.trim().replace(/\s+/g, " ").replace(/\s*[–—-]\s*/, " – ").toUpperCase();
+}
 export const OWNERS = ["author", "merger", "product", "operations", "architecture"];
 export const DECISION_KINDS = ["entry", "base", "size", "mode", "lens", "fast-path", "noise-promotion", "test-execution", "probe", "data-access", "merge", "verdict", "other"];
 export const CATEGORIES = ["🔴", "🟡", "🚀", "⚪", "✅", "accepted", "still-open", "discarded"];
@@ -94,6 +100,7 @@ export function validateEvent(e) {
     return errors;
   }
   const data = e.data ?? {};
+  if (data.verdict !== undefined) data.verdict = normalizeVerdict(data.verdict);
   for (const k of required) if (data[k] === undefined || data[k] === "") errors.push(`${e.event}: missing data.${k}`);
   for (const [k, allowed] of Object.entries(ENUMS[e.event] ?? {})) {
     if (data[k] !== undefined && !allowed.includes(data[k])) errors.push(`${e.event}: data.${k} "${data[k]}" not in ${allowed.join(", ")}`);

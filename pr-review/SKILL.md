@@ -18,7 +18,7 @@ It covers two entry points with the same method:
   files listed by `scripts/collect-diff.sh`) are in scope; read them with `git diff HEAD`
   plus the untracked files, and label every finding on them `local-only (not in any commit)`.
 - **B — Pre-merge PR audit.** Someone audits an open PR before merging. Read its metadata
-  with `gh pr view <N> --json number,state,isDraft,baseRefName,baseRefOid,headRefOid,isCrossRepository,mergeable,statusCheckRollup,closingIssuesReferences,body`
+  with `gh pr view <N> --json number,author,state,isDraft,baseRefName,baseRefOid,headRefOid,isCrossRepository,mergeable,statusCheckRollup,closingIssuesReferences,body`
   (or the host's equivalent) and record number, state, draft flag, and CI status in Scope.
   Local uncommitted changes in the reviewer's checkout are out of scope and listed as
   excluded.
@@ -37,19 +37,22 @@ normally and record `draft` in Scope.
 
 Audience and voice:
 
-- The reader is the person making the merge decision (the author in entry point A, the
-  merger in entry point B). Write about the PR in third person (`the PR changes X`); refer
-  to people only by role (`the author`, `operations`).
-- Never address the PR author (`you should…`), never write a diplomatic review comment,
-  never praise, soften, or add filler. `LGTM` and equivalents are forbidden.
+- The report is the body of a GitHub review (§8), posted with the review event its verdict maps
+  to. Its readers are the PR author, the other reviewers, and any decider or owner a finding
+  names; the person who posts it is not a reader, so the body never tells anyone to approve,
+  request changes, or click anything. Write about the PR in third person (`the PR changes X`) and
+  name who must act by role, never as `you`. The PR author is named by GitHub login
+  (`- **@login:** …`, entry point B) so GitHub notifies them; other roles keep their role name.
+- Never write a diplomatic review comment, never praise, soften, or add filler. `LGTM` and
+  equivalents are forbidden.
 - Be respectful and constructive through content, not tone: every 🔴 and ⚪ carries a
   concrete correction (what to change, where, and the evidence that closes it), so the report
   can be shared with the PR author as-is.
-- The response has two parts (§8): the **author report** — summary, findings, mandatory
-  validations, deploy risks, approval checklist, and final verdict, in six numbered sections a
-  tech lead can paste into the PR — followed by the **audit report**, the evidence behind it,
-  inside a collapsed `<details>` block. The author report only restates the audit; it never adds
-  a fact, finding, or check the audit does not hold.
+- The response is **one report** (§8) and states each fact once: the decision, who must act,
+  each actionable finding in a few plain lines (its long-form evidence folded under it), what is
+  still open, and the checklist. "What was reviewed" (scope, tests, ruled-out suspicions) is
+  folded in `<details>`, and the machine record (verdict label, event, owner, outcome map, method,
+  coverage) is an HTML comment that GitHub does not render.
 
 Non-goals (route elsewhere, do not do here):
 
@@ -106,7 +109,7 @@ Terms (used with exactly these meanings everywhere in this skill and its files):
 
 Outcomes. Every run ends in exactly one of:
 
-- **Completed review**: the response of §8 — author report plus audit report — with exactly one
+- **Completed review**: the report of §8 with exactly one
   verdict from Phase 8, emitted only after `scripts/check-report.mjs` passes on it (§8 emit gate).
 - **Review not performed**: Phase 2 cannot establish a base SHA and a head SHA (not a git
   work tree, ref not found, no merge base, PR head not obtainable), or the diff is empty
@@ -133,19 +136,19 @@ language, translate headings and prose but keep these invariants byte-identical 
 stay machine-comparable:
 
 - Severity markers `🔴`, `🟡`, `🚀`, `⚪`, `✅`; finding IDs `F-1`, `F-2`, … (single global
-  sequence, see Phase 7); verdict keys `changes required`, `verification required`,
-  `decision required`, `ready to merge` (Phase 8); owner keys `author`, `merger`, `product`,
+  sequence, see Phase 7); the review labels `APPROVE`, `APPROVE WITH SUGGESTIONS`,
+  `REQUEST CHANGES`, `BLOCKED – PENDING VALIDATION`, `BLOCKED – PENDING DECISION` (Phase 8;
+  always in English and upper case, with an en dash); owner keys `author`, `merger`, `product`,
   `operations`, `architecture`; the prefix `Review not performed:`; status enums
   `CONFIRMED`, `REFUTED`, `UNRESOLVED`; certainty labels `Fact`, `Inference`,
   `Conditional risk`, `Open question`; severity values `Critical`, `High`, `Medium`; the tags
-  `[prerequisite]`, `[risks: …]` (with its value `none`), `[rollback: safe]`,
-  `[rollback: steps]`, `[rollback: none-possible]`, the checklist groups `[before-merge]`,
-  `[before-deploy]`, `[after-deploy]`, and the anchor forms `anchor: F-n`,
-  `anchor: still-open <name>`, `anchor: file <path>`, `anchor: flow <name>`.
-- In the author report: the section numbers `## 1.` … `## 6.`, the finding heading form
-  `### <marker> F-n · <severity> — <title>`, the `<details>` block holding the audit report, and the
-  review labels `APPROVE`, `APPROVE WITH SUGGESTIONS`, `REQUEST CHANGES`,
-  `BLOCKED – PENDING VALIDATION` (always in English, followed by the verdict key in backticks).
+  `[prerequisite]`, the checklist groups `[before-merge]`, `[recommended]`, `[before-deploy]`,
+  `[after-deploy]` and the anchor forms `anchor: F-n`, `anchor: still-open <name>`,
+  `anchor: file <path>`, `anchor: flow <name>` (both inside each item's inline comment), and the
+  whole `<!-- pr-review -->` record (keys and values in English).
+- The finding heading form `### <marker> F-n · <severity> — <title>` (✅ carries no severity:
+  `### ✅ F-n — <title>`) and the `<details>` blocks. Everything visible is translated: the
+  decision line, role names, section headings, and every field label (Fix, Closes with, …).
 - The fixed phrases of §3 (`I could not verify X`, `I was wrong: …`, `Not a code bug; it
   is a deployment-order problem.`, `This requires a product|operations|architecture
   decision.`, `Accepted by …`) translated once, then used verbatim everywhere in the report.
@@ -153,17 +156,12 @@ stay machine-comparable:
   `language:` field set by the lead. Every agent writes in the final report language.
   Never mix languages in one report.
 
-Review labels and verdict keys map as follows. The audit report prints only the key; the author
-report's final verdict prints the label followed by the key, e.g. `**REQUEST CHANGES**
-(`changes required`)`:
-
-| Verdict key | Review label |
-| --- | --- |
-| `ready to merge`, with no ⚪ | APPROVE |
-| `ready to merge`, with ⚪ findings | APPROVE WITH SUGGESTIONS |
-| `changes required` | REQUEST CHANGES |
-| `verification required` | BLOCKED – PENDING VALIDATION |
-| `decision required` | BLOCKED – PENDING VALIDATION — the pending item is a 🟡 decision by a named role, stated in the justification |
+The verdict is one review label, printed once in the record (`verdict: REQUEST CHANGES`) and
+traced verbatim (§12). The record's `event:` is the GitHub review event the label maps to, which
+whoever posts the review submits with it: `APPROVE` for `APPROVE` and `APPROVE WITH SUGGESTIONS`,
+`REQUEST_CHANGES` for `REQUEST CHANGES`, `COMMENT` for either `BLOCKED – …`. The visible text never
+prints the label or the event: GitHub shows the event above the body, and the decision line says
+the rest in plain words.
 
 ## 3. Evidence Discipline
 
@@ -182,8 +180,8 @@ report's final verdict prints the label followed by the key, e.g. `**REQUEST CHA
   - **Inference**: the claim follows from ≥1 cited Facts; the reasoning is written out.
   - **Conditional risk**: the impact follows only if a named condition holds; the
     condition names the file/config/data/flag value that would prove it.
-  - **Open question**: the decisive fact is missing; the Still Open entry names the exact
-    query, test, or evidence that closes it.
+  - **Open question**: the decisive fact is missing; the Still Open entry (or, for a ⚪, its
+    Close-out) names the exact query, test, or evidence that closes it.
   A 🔴 requires Fact or Inference. Conditional risk and Open question are routed by Phase 7
   rule 6.
 - Evidence strength, strongest first, for resolving conflicts (higher always beats lower):
@@ -269,7 +267,7 @@ Mode overrides (the only ones; record the reason in Method):
 Fast paths (record `size: <fast path>` in Method):
 
 - **Docs-only**: every hand-reviewed change is prose documentation (`*.md`, `*.mdx`,
-  `*.rst`, `*.txt`, `docs/**`) or a code comment, none of the files is a machine-read
+  `*.rst`, `*.adoc`, `*.txt`, `docs/**`) or a code comment, none of the files is a machine-read
   contract (OpenAPI/AsyncAPI/JSON Schema, docs consumed by a build or code generator), and
   no changed comment is read by tooling (e.g. `@ts-ignore`, `eslint-disable`, `# noqa`,
   `# type:`, `//go:build`, Swagger/OpenAPI docblocks, license headers checked by CI).
@@ -277,7 +275,8 @@ Fast paths (record `size: <fast path>` in Method):
   command, or configuration against the code at head; each contradiction is a candidate
   classified by Phase 7. Record Phases 3–6 as `not applicable (docs-only)`. Verdict per
   Phase 8.
-- **Noise-only**: `H = 0` and no lockfile changed. Spot-check every noise file; each
+- **Noise-only**: no hand-reviewed file changed (`H`, `H_test`, and `H_docs` are all 0) and no
+  lockfile changed. Spot-check every noise file; each
   anomaly (unexpected generator change, hand edits in a generated file) is a candidate.
   Verdict per Phase 8.
 - **Revert PR**: run the size-class process and additionally verify the revert target
@@ -543,14 +542,17 @@ Category definitions and examples:
 | **⚪ Follow-up** | Bounded risk or improvement that must not gate the merge. State the bound (`affects <who>, at most <cost>`). | tighten log fields; paginate an admin list; flaky test on a changed path; confirm with the platform team that no external consumer reads a dropped column |
 | **✅ Verified (Ruled Out)** | Original suspicion + refuting evidence. | `suspected duplicate webhook charge; REFUTED by idempotency key <file:line> + dedupe test <file::name>` |
 
-Schema per category (`assets/review-template.md`): 🔴 carries Location, Severity, Certainty,
-What changed, Activating condition, Impact, Evidence, Refutation attempt, Recommendation; 🟡
-carries Location, Severity, Certainty, Facts, Activating condition, Impact, Refutation
-attempt, Evidence favors (the option the cited evidence supports and why — the decider role
-still chooses), Options (each with its consequence and the verdict it leads to); 🚀 carries
-Location, Severity, Certainty, Step (exact order), If skipped, Rollback; ⚪ carries Location,
-Severity, Certainty, Bounded risk, Recommendation, Close-out; ✅ carries Original hypothesis
-and Refuting evidence.
+Schema per category (`assets/review-template.md`); every heading is
+`### <marker> F-n · <severity> — <title>` (✅: `### ✅ F-n — <title>`), followed by at most four
+visible lines. 🔴 shows location · certainty, the consequence in plain words with its activating
+condition, the fix, and what closes it; its `<details>` holds What changed, Impact, Evidence, and
+Refutation attempt. 🟡 shows location · certainty, what merging would decide implicitly and when,
+the decider with the option the evidence favors (the decider role still chooses), and its option
+lines (each with its consequence and the verdict it leads to; they do not count toward the four);
+its `<details>` holds Facts, Impact, and Refutation attempt. 🚀 shows location · certainty, Step
+(exact order), If skipped, and Rollback. ⚪ shows location · certainty, the bounded risk, the fix,
+and the close-out. ✅ lives only in the closing record, with Original hypothesis and Refuting
+evidence.
 
 Severity is derived, never opined, from the category and the impact class of §3; it orders
 attention and never changes the verdict (Phase 8 reads only the categories):
@@ -587,34 +589,34 @@ Exactly one verdict, by precedence:
 
 | State after classification | Verdict | Owner | Next action |
 | --- | --- | --- | --- |
-| ≥1 🔴 | **changes required** | `author` | Apply each 🔴 Recommendation, then re-run the review |
-| 0 🔴, ≥1 `[prerequisite]` | **verification required** | the role named by each prerequisite: `operations` for production data, engine, or configuration; `author` for facts in reach of the repository and its owners | Obtain each prerequisite's close-out evidence |
-| 0 🔴, 0 `[prerequisite]`, ≥1 🟡 | **decision required** | the decider role of each 🟡 | Choose one option per 🟡 |
-| none of the above | **ready to merge** | `merger` | Merge; when 🚀 exist, deploy following the Deploy Plan in order |
+| ≥1 🔴 | **REQUEST CHANGES** | `author` | Apply each 🔴 Recommendation, then re-run the review |
+| 0 🔴, ≥1 `[prerequisite]` | **BLOCKED – PENDING VALIDATION** | the role named by each prerequisite: `operations` for production data, engine, or configuration; `author` for facts in reach of the repository and its owners | Obtain each prerequisite's close-out evidence |
+| 0 🔴, 0 `[prerequisite]`, ≥1 🟡 | **BLOCKED – PENDING DECISION** | the decider role of each 🟡 | Choose one option per 🟡 |
+| none of the above, ≥1 ⚪ | **APPROVE WITH SUGGESTIONS** | `merger` | Merge; when 🚀 exist, deploy following the 🚀 steps in order |
+| none of the above, no ⚪ | **APPROVE** | `merger` | Merge; when 🚀 exist, deploy following the 🚀 steps in order |
 
-Every verdict carries an **outcome map** (`Unblocks when`): for each blocking item, each
+Every verdict carries an **outcome map** (the record's `unblocks:`): for each blocking item, each
 possible result and the verdict it leads to, so nobody has to re-interpret the review —
-e.g. `server_version ≥ 11 → ready to merge; < 11 → changes required (F-1 becomes 🔴: add
+e.g. `server_version ≥ 11 → APPROVE; < 11 → REQUEST CHANGES (F-1 becomes 🔴: add
 the column nullable, backfill, then set NOT NULL)`, or `option A (versioned endpoint) →
-changes required (F-2); option B (breaking change accepted) → ready to merge`. For `ready
-to merge` it is `Merge now.` or `Merge now; deploy with the Deploy Plan (<n> steps).` With
-several owners, the `Next` line names the owner of the highest-ranked blocking item and
+REQUEST CHANGES (F-2); option B (breaking change accepted) → APPROVE`. For `APPROVE` and
+`APPROVE WITH SUGGESTIONS` it is `Merge now.` or `Merge now; deploy with the Deploy steps (<n>).` With
+several owners, `owner:` and `next:` name the owner of the highest-ranked blocking item and
 the outcome map names the rest.
 
-`ready to merge` additionally requires the completeness test: base confirmed with SHAs;
+`APPROVE` and `APPROVE WITH SUGGESTIONS` additionally require the completeness test: base confirmed with SHAs;
 every hand-reviewed hunk read and every noise file spot-checked; every activated lens
 traced (§7); tests executed or `Executed: none — <reason>` recorded. A completeness item
 that cannot be met (e.g. a lens failed twice and could not be covered) becomes a
 `[prerequisite]` Still Open item `I could not verify <uncovered part>`, which moves the
-verdict to `verification required`. The verdict must match the findings; re-run this table
+verdict to `BLOCKED – PENDING VALIDATION`. The verdict must match the findings; re-run this table
 whenever new evidence lands.
 
-Every completed report states how the change is undone, on a `Rollback:` line after
-`Reason:`, with exactly one invariant tag: `[rollback: safe]` when reverting the code alone
-is safe (cite why: no migration, message, or external effect outlives the code);
-`[rollback: steps]` when reverting needs ordered steps (cite the 🚀 or finding IDs that
-define them); `[rollback: none-possible]` when a finding makes the change irreversible (cite
-it). It never changes the verdict.
+Every completed report states how the change is undone: in plain words in the summary under the
+decision line, and in the record as `rollback: safe: <why>` when reverting the code alone is safe
+(no migration, message, or external effect outlives the code), `rollback: steps: <🚀 or finding
+IDs>` when reverting needs ordered steps, or `rollback: none-possible: <finding ID>` when a finding
+makes the change irreversible. It never changes the verdict.
 
 ## 6. Multi-Agent Mode
 
@@ -653,48 +655,85 @@ undeclared gap — record it as `I could not verify` instead of claiming coverag
 
 **Emit gate (mandatory, never skipped):** the response is emitted only after
 `scripts/check-report.mjs` exits 0 on it (§11 item 13) and the result is traced as a `check`
-with `tool=report`. The response **is the checked file's content, verbatim**: no summary
-line before it, no closing remarks after it, no rewording. Any edit after the check means
+with `tool=report`. The response **is the checked file's content, verbatim**: no preamble
+before it, no closing remarks after it, no rewording. Any edit after the check means
 running the check again. In the evals, a run that checked a compliant file and then answered
 with a conversational rewrite failed the template in exactly the ways the script flags
-(summary line before Scope, missing owner, `F-1:` headings, second person).
+(a line before the report, missing owner, `F-1:` headings, second person).
 
-The response is one file in two parts, written in this order:
+The response is **one report** in the order of `assets/review-template.md`, and every fact appears
+in it once. It is written to be posted as the body of a GitHub review with the record's `event:`
+(entry point A: shown to the author before the PR exists). It starts with the decision line, no
+preamble, and ends with the `<!-- pr-review -->` record. Omit any section or line that would be
+empty; never write "None".
 
-1. **Audit report** — fill `assets/review-template.md` as described below. Finish it first: the
-   author report is derived from it.
-2. **Author report** — fill `assets/author-report-template.md` from the finished audit, then put
-   the audit verbatim inside its closing `<details>` block. The file starts with `## 1.`, no
-   preamble, and ends with `</details>`. Its six sections restate the audit for the PR author:
-   1 summary (Changes, main problems, risks, blocking conditions); 2 every finding — ✅ and
-   provided-finding dispositions included — with marker, ID, the audit's severity, obligation
-   (🔴 mandatory fix · 🟡 mandatory decision · 🚀 mandatory during deploy · ⚪ suggestion),
-   location, description, impact, and recommendation, plus the line stating that `Low` does not
-   apply; 3 mandatory validations before merge (from Tests, CI, `[prerequisite]` items, base
-   confirmation, and approvals — each with status, why, how to check, and pass condition, never
-   marked satisfied without executed evidence); 4 deploy risks (every 🚀, Conditional risk, Open
-   question, and deploy-relevant Still Open item, each `confirmed` or `pending validation`, plus
-   the Rollback line); 5 the audit's Checklist, verbatim, grouped before merge / before deploy /
-   after deploy; 6 the review label with the verdict key, next owner and action, justification,
-   and outcome map. The check rejects an author report that drops, adds, or re-grades a finding,
-   changes a checklist item, or prints a label that does not match the verdict.
+1. **Decision line**: one bold sentence in plain words (`**No blocking issues.**`, `**Changes
+   required.** One blocking issue: F-1.`, `**Merge blocked until <fact> is verified.**`,
+   `**Merge blocked until <role> decides F-n.**`; in entry point A, "open the PR" instead of
+   "merge"), then the counts. Never the review label or the GitHub event.
+2. **Who must act**: one `- **<Role>:** <action>` bullet per role that must act before the merge
+   or during the deploy, in the order they act: the author (as `- **@<login>:** …` in entry point
+   B), a decider or owner a 🟡 or `[prerequisite]` names, whoever deploys when a 🚀 exists. Never the
+   reviewer, and never a bullet that says nothing is needed: an approval usually has none.
+3. **Summary**: two or three plain sentences: what the PR changes, where the risk is or why there
+   is none, and how to roll it back (Phase 8). When the author has no bullet, the summary names
+   them once (`The PR from @<login> …`), so every review in entry point B names its author.
+4. **Findings**, one group per kind in the order 🔴, 🟡, 🚀, ⚪, each finding in the Phase 7
+   schema: heading, at most four visible lines, and for 🔴 and 🟡 the rest of its evidence in
+   its own `<details>`.
+5. **Still open**: every item the review could not verify, `[prerequisite]` items first (each
+   with owner and outcome map). Omit it when nothing is open.
+6. **Provided findings**: only when the caller supplied findings, one disposition line per item
+   (Phase 7).
+7. **Checklist**: see below.
+8. **What was reviewed**, folded in `<details>`: commits and CI, flows traced, required approvals,
+   Verified, Tests, one entry per executed operational query (a query requested but not executed
+   is a Still open item), the after-deploy plan when the review traced at least one flow, and
+   Ruled out (the ✅ findings). Plain words only: lens names, candidate counts, invariant IDs, and
+   `H` belong in the record.
+9. **The record**, an HTML comment GitHub does not render, with one `key: value` per line:
+   `verdict`, `event`, `owner`, `author` (`@login` in entry point B, `none` in A), `next`, `unblocks` (a blocked verdict maps every blocking item to
+   the label it leads to), `risks` (`none` or the highest-ranked finding IDs), `rollback`,
+   `merge-base`, `head`, `base`, `scope` (entry point, PR, issue, local changes, worktree, date),
+   `method` (size, `H`, `H_test`, noise, mode, lenses, candidates, trace), and `coverage` (each
+   lens's trace, invariants not applicable, base drift).
 
-Audit report: start with the header block of `assets/review-template.md`. Always
-show Scope, Changes (what the PR changes by area or service, ending in `[risks: F-n, …]`
-or `[risks: none]`, on the line right before the verdict), Verdict + Next + Unblocks when +
-Reason, Rollback (Phase 8), Method, Coverage, Verified, Tests, Still Open. Show Blockers and Open Decisions even when empty (write `None — <one-line
-coverage claim>`). Show the Deploy Plan whenever a 🚀 exists. Omit Non-Blocking and Ruled
-Out only when empty. Include one Operational Queries block per
-query executed and omit the section when none was executed; a query requested but not
-executed is a Still Open item. Show Provided Findings only when the caller supplied findings,
-with one disposition line per supplied item (Phase 7). Always show the Checklist and, when the
-review traced at least one flow, the Post-Deploy Verification section:
+**Writing for people.** The report is read by the author and the reviewer, often on a phone or
+in a PR comment. Every sentence must give the reader something new and keep its technical
+detail: the file, function, flag, number, or command, never a summary of it. These rules follow
+[humanizer](https://github.com/blader/humanizer); `scripts/check-report.mjs` enforces the
+mechanical ones.
 
-- **Checklist** — one line per item, `- [ ] [<group>] <action> — anchor: <anchor>`, derived
-  only from the review, never generic. `[before-merge]`: every 🔴 and 🟡 (`anchor: F-n`),
-  every `[prerequisite]` (`anchor: still-open <its short name>`), every applicable test or
-  build listed under Tests → Missing, and every required approval from Phase 1 step 6
-  (`anchor: file <owned path>`). `[before-deploy]`: every 🚀 in ID order (`anchor: F-n`) and
+- Say the point first: the consequence, then the condition, then the fix. No run-up ("It is
+  worth noting", "Cabe destacar", "Here's the thing"), no closing line that repeats the point,
+  no "not X but Y" unless the reader actually believes X.
+- One fact per sentence; short sentences; plain verbs (`is`, `has`, `breaks`, `returns`) instead
+  of "serves as", "plays a key role", "ensures".
+- No stock filler: crucial, key, robust (figurative), seamless, comprehensive, leverage,
+  fundamental, "en resumen", "cabe destacar", "es importante mencionar". No praise.
+- Translate every label into the report language; English stays only in the §2 invariants and in
+  code. Explain a term the reader may not know in the same sentence (`H`, the source lines
+  reviewed by hand).
+- No em or en dash in prose (S03): use a period, comma, colon, or parentheses. The dash stays
+  only in the invariant forms of §2 (finding headings, the BLOCKED labels) and in code.
+- Bold only the decision line, the role names, the consequence that opens a finding, and the
+  owner. Headings in sentence case, without emojis other than the §2 markers.
+- Lists only for items a reader acts on or compares; never three items because three sounds
+  complete.
+
+The Checklist and the Post-Deploy Verification follow these rules:
+
+- **Checklist** — one line per item, `- [ ] <action, as an instruction> (F-n) <!-- [<group>] anchor: <anchor> -->`,
+  under a translated bold label per group that has items (Before merging, Recommended, Before
+  deploying, After deploying); the group tag and anchor sit in the inline comment so GitHub hides them. Derived
+  only from the review, never generic. `[before-merge]` holds only what gates the merge: every
+  🔴 and 🟡 (`anchor: F-n`), every `[prerequisite]` (`anchor: still-open <its short name>`), a
+  missing test or build that a 🔴 or 🟡 needs to close (`anchor: F-n`), and every required
+  approval from Phase 1 step 6 (`anchor: file <owned path>`). `[recommended]`: work worth doing
+  before the merge that does not gate it — a ⚪'s close-out, any other applicable test or build
+  listed under Tests → Missing (`anchor: F-n` or `file <path of the untested code>`); a verdict
+  of `APPROVE` or `APPROVE WITH SUGGESTIONS` never has a `[before-merge]` item other than a
+  required approval. `[before-deploy]`: every 🚀 in ID order (`anchor: F-n`) and
   each configuration, infrastructure, or migration check the target environment needs
   (`anchor: F-n` or `file <path>`). `[after-deploy]`: one item per Post-Deploy Verification
   flow (`anchor: flow <name>`). An item with no anchor is not written; a clean PR has only the
@@ -710,8 +749,8 @@ review traced at least one flow, the Post-Deploy Verification section:
   deployed environment is run during the review (§10).
 
 Every finding follows its category schema (Phase 7); every
-citation follows §9. Return the checked response; write it to a file only when the user names
-the path. `Review not performed:` stays a single line, with no author report.
+citation follows §9. Return the checked report; write it to a file only when the user names
+the path. `Review not performed:` stays a single line.
 
 ## 9. Citation Grammar
 
@@ -763,54 +802,56 @@ and every production or shared system.
 Run this checklist immediately before emitting the report; fix failures instead of
 explaining them away:
 
-1. Scope has entry point (A/B), base ref with confirmation status, merge-base SHA, head
-   SHA, PR (number, state, draft, CI) or `none`, issue or `none`/`not readable`, approvals
-   (code owners and required reviews, `none`, or `not readable (<reason>)`), date. The
-   Changes line follows the sources line, names the changed areas, and its `[risks: …]` lists
-   the highest-ranked finding IDs (or `none`).
-2. Method has size class or fast path, mode with any override reason, `H`, `H_test`, and
+1. The record has `base` with its confirmation status, `merge-base` and `head` SHAs, and a
+   `scope` with entry point (A/B), PR (number, state, draft) or `none`, issue or
+   `none`/`not readable`, local changes, worktree, and date; "What was reviewed" names the CI
+   checks and the required approvals (code owners and required reviews, `none`, or
+   `not readable (<reason>)`). `risks:` lists the highest-ranked finding IDs (or `none`).
+2. The record's `method` has size class or fast path, mode with any override reason, `H`, `H_test`, and
    noise lines, activated lenses (with any added lens or raised `R` and its reason), and any
    narrow-change exception, noise promotion, or `Untrusted instruction ignored` line, and
    `style: out of scope (linters)`.
-3. Coverage names each activated lens's trace, flows fully traced vs sampled, invariants
+3. The record's `coverage` names each activated lens's trace, flows fully traced vs sampled, invariants
    not applicable, the base-drift outcome, and (multi-agent) each interaction pair checked.
 4. Verdict follows the Phase 8 precedence and carries its owner, one next action, and an
-   outcome map that covers every blocking item; the Rollback line carries one
-   `[rollback: …]` tag with its evidence or finding IDs.
+   outcome map that covers every blocking item; `event:` matches the verdict; `rollback:` starts
+   with `safe`, `steps`, or `none-possible` and carries its evidence or finding IDs.
 5. Every 🔴/🟡 has activating condition, impact with affected population, opened
    citations, a recorded refutation attempt, and — for timing, version, or new-input
    effects — the severity rubric answers; every 🔴 is Fact or Inference; every
    `[prerequisite]` cites the evidence that makes its unfavorable answer plausible; under
    `R`, every 🔴/🟡 has its independent verification (§4); every 🔴/🟡/🚀/⚪ carries the
    severity the Phase 7 table derives, and every ⚪ a Recommendation.
-6. Every `Conditional risk` names its condition; every `Open question` has a Still Open
-   close-out; no `possibly/probably/might` outside those two labels.
+6. Every `Conditional risk` names its condition; every `Open question` has its close-out (a
+   Still Open entry, or the ⚪'s Close-out per Phase 7 rule 6); no `possibly/probably/might` outside those two labels.
 7. No style or taste finding, no generic `what if`, no finding that is only a missing test.
 8. Tests section distinguishes Executed (command + exit code) / Inspected / Missing.
 9. One Operational Queries block per executed query; requested-but-unexecuted queries are
    in Still Open; no secrets or PII anywhere in the report.
 10. Language invariants of §2 hold; finding IDs are global, ordered per Phase 7, never
-    reused.
+    reused; the prose follows Writing for people (§8): point first, technical detail kept, no
+    filler, no dash outside the invariant forms, every label translated.
 11. The temporary worktree (if any) is removed and `git status --porcelain` matches the
     state at the start of the review.
 12. The trace (§12) has a `classification` for every `candidate`, a `verification` for every
     🔴/🟡, and a `run.end` whose `verdict` is the report's verdict.
-13. Write the response (author report, then the audit report inside `<details>`) to a file in the
+13. Write the report to a file in the
     scratchpad or temp directory and run
     `node <skill>/scripts/check-report.mjs <file> [--trace <runs.jsonl> --run <RUN_ID>]
     [--external <supplied-findings.json>]` (`--external` is mandatory when findings were
     supplied: E01 fails any supplied ID without a disposition line). It
-    checks the template mechanically (Scope first, the Changes line with `[risks: …]` right
-    before the verdict (H02), the verdict, owner, and outcome-map lines, finding headings and
-    order, each finding's severity against its marker (F07), checklist coverage of every
-    🔴/🟡/`[prerequisite]`/🚀 and an anchor on every item (C01, C02), a code fence left open
-    before a later section (C03 — everything after it renders as code), verdict-vs-findings
-    precedence, no second-person address,
-    the `Review not performed:` form, and the trace's verdict) and the author report against the
-    audit (A00 author report missing, A01 sections `## 1.`–`## 6.` in order with no preamble,
-    A02/A03 every audit finding listed once with its marker and severity, A04 the review label
-    matches the verdict and carries its key, A05 the checklist repeated verbatim, A06 every
-    supplied finding's disposition, A07 the `<details>` block closed and last). Fix every `ERROR` and re-run
+    checks the template mechanically: A01 the decision line first, and a `- **<Role>:**` bullet
+    for each role that acts when the verdict blocks; A08 the body names the author's `@login`, in
+    the author's own bullet when the owner is `author`; H04 `author:` is `@login` or `none`; M01 exactly one `<!-- pr-review -->` record
+    with every key; V01–V06 the label, owner, outcome map, precedence, and `event:` that matches
+    the verdict; H01–H03 the SHAs, `risks:`, and `rollback:` values; A07 the record is last and
+    every `<details>` is closed; finding headings and order, each heading's severity against its
+    marker (F07); F08 actionable findings visible, ✅ folded; A03 at most four visible lines per
+    finding; A04 the body never names the GitHub action; P03 no `[prerequisite]` folded away;
+    checklist coverage of every 🔴/🟡/`[prerequisite]`/🚀 and an anchor on every item (C01, C02); no
+    gating `[before-merge]` item under an approval (C04); a code fence left open before a later
+    section (C03); no second-person address; S03 no em or en dash in prose; the
+    `Review not performed:` form; and the trace's verdict. Fix every `ERROR` and re-run
     until it exits 0; only then emit the report. Exit 64 with `--external` means the file does
     not follow `assets/supplied-findings.md` (a `findings` array with an `id` on every item):
     normalize it and re-run. A host that cannot run Node applies the same
@@ -825,7 +866,7 @@ nothing reads the trace to decide, and it never replaces the report.
 
 Write events only with `node <skill>/scripts/trace.mjs <event> --run <RUN_ID> key=value…`
 (lists are comma-separated; quote a pair whose value has spaces, e.g.
-`"verdict=changes required"`). Start with `trace.mjs run.start entry=<A|B>`, which prints the
+`"verdict=REQUEST CHANGES"`). Start with `trace.mjs run.start entry=<A|B>`, which prints the
 `RUN_ID` every later call passes; end with `run.end`, also when the run stops early. The
 trace goes to `$PR_REVIEW_TRACE_DIR/runs.jsonl` or `~/.local/state/pr-review/runs.jsonl`
 — never inside the reviewed repository. `PR_REVIEW_TRACE=off` disables it (the commands
@@ -842,7 +883,7 @@ print `TRACE: off` and succeed); a failing trace call never blocks the review.
 | `classification` | `id`, `category` (`🔴`/`🟡`/`🚀`/`⚪`/`✅`/`accepted`/`still-open`/`discarded`), `rule` (0–6) (plus `finding` = `F-n`, `certainty`, `severity` = `Critical`/`High`/`Medium`, `prerequisite` = `true`, `rubric` = `no-exposure`/`bounded`/`irreversible`, `merged_into` = the surviving candidate's `id` when deduplicated by root cause) | Phase 7 classifies a candidate — every candidate, discarded and merged ones included |
 | `check` | `tool` (`test`/`build`/`typecheck`/`lint`/`probe`/`ci`/`query`/`report`/`other`), `exit` (plus `command`, `duration_ms`) | A test, probe, CI result, or approved query is used as evidence; and every run of `check-report.mjs` (`tool=report`) |
 | `deviation` | `rule`, `reason` | A rule of this skill is not followed (e.g. a lens could not be covered) |
-| `run.end` | `status` (`done`/`not-performed`/`failed`) (plus `verdict`, `owner`, `red`, `yellow`, `deploy_steps`, `white`, `ruled_out`, `prerequisites`) | Last thing; `verdict` and `owner` are the literal keys of Phase 8 |
+| `run.end` | `status` (`done`/`not-performed`/`failed`) (plus `verdict`, `owner`, `red`, `yellow`, `deploy_steps`, `white`, `ruled_out`, `prerequisites`) | Last thing; `verdict` is the review label and `owner` the owner key of Phase 8, both literal |
 
 A candidate keeps one `id` across its events (the reviewer's `<lens>-n`, or `lead-n`). A
 `rationale` is one or two sentences in the skill's own words citing the IDs or lines that
@@ -857,7 +898,7 @@ strings as a backstop, not as permission to paste sensitive values.
 | Path | Use |
 | --- | --- |
 | [scripts/collect-diff.sh](scripts/collect-diff.sh) | Read-only diff inventory: file classes, noise, local and untracked changes, base drift, activated lenses, sizing (Phase 2, §4) |
-| [scripts/check-report.mjs](scripts/check-report.mjs) | Mechanical check of the response — audit template, verdict, and author report — run before emitting (§11 item 13) |
+| [scripts/check-report.mjs](scripts/check-report.mjs) | Mechanical check of the report — template, verdict, and checklist — run before emitting (§11 item 13) |
 | [scripts/trace.mjs](scripts/trace.mjs) | Appends one validated, redacted event to the review trace (§12) |
 | [scripts/trace-report.mjs](scripts/trace-report.mjs) | Summarizes traces: candidate funnel, per-lens refutation rate and yield, consistency violations, signals (§12) |
 | [evals/run-evals.mjs](evals/run-evals.mjs) | Runs the evals with and without the skill and reports precision, recall, verdict accuracy, and cost (`evals/README.md`) |
@@ -867,7 +908,6 @@ strings as a backstop, not as permission to paste sensitive values.
 | [assets/reviewer-brief.md](assets/reviewer-brief.md) | Brief and output schema for a lens reviewer |
 | [assets/verifier-brief.md](assets/verifier-brief.md) | Brief and output schema for an adversarial verifier |
 | [assets/authorization-request.md](assets/authorization-request.md) | Authorization request before external access |
-| [assets/review-template.md](assets/review-template.md) | Output format of the audit report (§8) |
-| [assets/author-report-template.md](assets/author-report-template.md) | Output format of the author report that opens the response and carries the audit (§8) |
+| [assets/review-template.md](assets/review-template.md) | Output format of the report, the whole response (§8) |
 | [assets/declared-objective.md](assets/declared-objective.md) | Input contract for a caller's declared objective (§3, Phase 1) |
 | [assets/supplied-findings.md](assets/supplied-findings.md) | Input contract for findings supplied by another reviewer, and their dispositions (Phase 1, Phase 7) |

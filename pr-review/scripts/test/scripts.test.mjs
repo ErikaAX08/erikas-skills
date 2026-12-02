@@ -10,7 +10,8 @@ import { fileURLToPath } from "node:url";
 import { readTrace, redact, tracePath } from "../lib/trace.mjs";
 import { traceEvent } from "../trace.mjs";
 import { buildReport, expectedVerdict, toMarkdown } from "../trace-report.mjs";
-import { checkReport, checkResponse, checklistItems, reviewLabel, splitResponse } from "../check-report.mjs";
+import { checkReport, GITHUB_EVENT } from "../check-report.mjs";
+import { normalizeVerdict } from "../lib/trace.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SKILL = path.resolve(HERE, "../..");
@@ -212,7 +213,7 @@ test("trace-report: funnel, per-lens rates, and consistency violations", () => {
     ["classification", "id=data-2", "category=✅", "rule=1", "finding=F-2"],
     ["check", "tool=test", "exit=0", "command=make test"],
     ["check", "tool=report", "exit=0"],
-    ["run.end", "status=done", "verdict=ready to merge", "owner=merger"],
+    ["run.end", "status=done", "verdict=APPROVE", "owner=merger"],
   ]);
   const r = buildReport([tracePath(dir)]);
   assert.equal(r.funnel.candidates, 3);
@@ -228,10 +229,11 @@ test("trace-report: funnel, per-lens rates, and consistency violations", () => {
 
 test("trace-report: expected verdict follows Phase 8 precedence", () => {
   const c = (category, prerequisite) => ({ data: { category, prerequisite } });
-  assert.equal(expectedVerdict([c("🟡"), c("🔴")]), "changes required");
-  assert.equal(expectedVerdict([c("🟡"), c("still-open", true)]), "verification required");
-  assert.equal(expectedVerdict([c("still-open", false), c("🟡")]), "decision required");
-  assert.equal(expectedVerdict([c("🚀"), c("⚪"), c("✅"), c("accepted")]), "ready to merge");
+  assert.equal(expectedVerdict([c("🟡"), c("🔴")]), "REQUEST CHANGES");
+  assert.equal(expectedVerdict([c("🟡"), c("still-open", true)]), "BLOCKED – PENDING VALIDATION");
+  assert.equal(expectedVerdict([c("still-open", false), c("🟡")]), "BLOCKED – PENDING DECISION");
+  assert.equal(expectedVerdict([c("🚀"), c("⚪"), c("✅"), c("accepted")]), "APPROVE WITH SUGGESTIONS");
+  assert.equal(expectedVerdict([c("🚀"), c("✅"), c("accepted")]), "APPROVE");
 });
 
 test("trace-report: unverified gating findings and open runs become signals", () => {
@@ -256,98 +258,101 @@ test("trace-report: under R a 🔴 needs two verifications", () => {
     ["classification", "id=lead-1", "category=🔴", "rule=2", "finding=F-1"],
     ["candidate", "id=tests-1", "lens=tests", "proposed=red", "summary=same root cause"],
     ["classification", "id=tests-1", "category=🔴", "rule=2", "merged_into=lead-1"],
-    ["run.end", "status=done", "verdict=changes required", "owner=author"],
+    ["run.end", "status=done", "verdict=REQUEST CHANGES", "owner=author"],
   ]);
   const r = buildReport([tracePath(dir)]);
   assert.deepEqual(r.violations.map((v) => v.kind), ["single-verifier-red", "report-unchecked"], "the merged candidate is covered by its survivor");
 });
 
-const SCOPE = "Scope: repo `r` · entry point `A pre-PR` · base `main (confirmed via user)` · merge-base `a1` · head `b2` · PR `none` · date `2026-10-22`.";
+const SCOPE = "Scope: repo `r` · entry point `A pre-PR` · base `main (confirmed via user)` · merge-base `a1b2c3d` · head `b2c3d4e` · PR `none` · date `2026-10-22`.";
 // Adds the checklist items C01 requires for the body's findings and prerequisites, unless the body has its own.
 const checklistFor = (body) => {
   if (body.includes("## Checklist")) return "";
-  const merge = [...body.matchAll(/^### (?:🔴|🟡) (F-\d+)/gmu)].map((m) => `- [ ] [before-merge] resolve ${m[1]} — anchor: ${m[1]}`);
-  const pre = [...body.matchAll(/\[prerequisite\]\s*([^(:]+?)\s*(?:\(|:)/g)].map((m) => `- [ ] [before-merge] close ${m[1]} — anchor: still-open ${m[1]}`);
-  const deploy = [...body.matchAll(/^### 🚀 (F-\d+)/gmu)].map((m) => `- [ ] [before-deploy] run ${m[1]} — anchor: ${m[1]}`);
+  const merge = [...body.matchAll(/^### (?:🔴|🟡) (F-\d+)/gmu)].map((m) => `- [ ] [before-merge] resolve ${m[1]} (anchor: ${m[1]})`);
+  const pre = [...body.matchAll(/\[prerequisite\]\s*([^(:]+?)\s*(?:\(|:)/g)].map((m) => `- [ ] [before-merge] close ${m[1]} (anchor: still-open ${m[1]})`);
+  const deploy = [...body.matchAll(/^### 🚀 (F-\d+)/gmu)].map((m) => `- [ ] [before-deploy] run ${m[1]} (anchor: ${m[1]})`);
   const all = [...merge, ...pre, ...deploy];
   return all.length ? `\n## Checklist\n\n${all.join("\n")}\n` : "";
 };
-const report = (verdict, owner, unblocks, body = "", changes = "Changes: moves auth to the router. [risks: none]") => `${SCOPE}\n\n${changes}\n\nVerdict: **${verdict}**\n\nNext: **${owner}** — act.\n\nUnblocks when: ${unblocks}\n\nReason: r.\n\n${body}${checklistFor(body)}`;
-const red = "### 🔴 F-1 — guard removed\n\nSeverity: Critical\n\nCertainty: Fact\n";
-const yellow = (n) => `### 🟡 F-${n} — breaking validation\n\nSeverity: High\n\nCertainty: Fact\n\nOptions:\nproduct — merging picks one.\n- A: version the endpoint → no client breaks → verdict \`changes required\`\n- B: accept the break → old clients get 400 → verdict \`ready to merge\`\n`;
+// A report in the form of assets/review-template.md: decision line, roles, summary, the body, the checklist, the folded
+// "what was reviewed" block, and the pr-review record. ✅ sections of the body move into the folded block (F08).
+const record = (fields) => `<!-- pr-review\n${Object.entries(fields).filter(([, v]) => v !== null).map(([k, v]) => `${k}: ${v}`).join("\n")}\n-->\n`;
+const report = (verdict, owner, unblocks, body = "", summary = "Mueve auth al router; revertir basta.", { decision = "**Decisión.** Conteos.", roles = ["- **Autor:** actuar."], meta = {} } = {}) => {
+  const at = body.search(/^### ✅/mu);
+  const rest = at < 0 ? body.length : at + (body.slice(at).search(/\n## /) + 1 || body.length - at);
+  const ruled = at < 0 ? "" : `### Ruled out\n\n${body.slice(at, rest)}\n`;
+  const main = body.slice(0, at < 0 ? body.length : at) + body.slice(rest);
+  const fields = { verdict, event: GITHUB_EVENT[normalizeVerdict(verdict)] ?? "COMMENT", owner, author: "none", next: "act.", unblocks, risks: "none", rollback: "safe: no migration", "merge-base": "a1b2c3d", head: "b2c3d4e", method: "size S", coverage: "tests → Tests", ...meta };
+  return `${decision}\n\n${roles.join("\n")}\n\n${summary}\n\n${main}${checklistFor(main)}\n<details>\n<summary>Qué se revisó</summary>\n\n- Commits de main.\n\n${ruled}</details>\n\n${record(fields)}`;
+};
+const red = "### 🔴 F-1 · Critical — guard removed\n\nCertainty: Fact\n";
+const yellow = (n) => `### 🟡 F-${n} · High — breaking validation\n\nCertainty: Fact\n\nOptions:\nproduct: merging picks one.\n- A: version the endpoint → no client breaks → verdict \`REQUEST CHANGES\`\n- B: accept the break → old clients get 400 → verdict \`APPROVE\`\n`;
 const codes = (r) => r.errors.map((e) => e.code);
 
 test("check-report: a well-formed report passes and returns verdict and owner", () => {
-  const r = checkReport(report("changes required", "author", "F-1 fixed → ready to merge", `## Blockers\n\n${red}\n## Open Decisions\n\n${yellow(2)}`));
-  assert.deepEqual([r.ok, r.verdict, r.owner, r.findings.length], [true, "changes required", "author", 2], JSON.stringify(r.errors));
-  assert.equal(checkReport(report("ready to merge", "merger", "Merge now; deploy with the Deploy Plan (1 steps).", "### 🚀 F-1 — migrate after rollout\n\nSeverity: Medium\n\nCertainty: Fact\n")).ok, true);
+  const r = checkReport(report("REQUEST CHANGES", "author", "F-1 fixed → APPROVE", `## Blockers\n\n${red}\n## Open Decisions\n\n${yellow(2)}`));
+  assert.deepEqual([r.ok, r.verdict, r.owner, r.findings.length], [true, "REQUEST CHANGES", "author", 2], JSON.stringify(r.errors));
+  assert.equal(checkReport(report("APPROVE", "merger", "Merge now; deploy with the Deploy Plan (1 steps).", "### 🚀 F-1 · Medium — migrate after rollout\n\nCertainty: Fact\n")).ok, true);
   assert.equal(checkReport("Review not performed: feature has no commits beyond main. Needed: commit the work on feature.").verdict, "not-performed");
 });
 
-test("check-report: verdict, owner, and outcome-map errors", () => {
-  assert.deepEqual(codes(checkReport(report("ready to merge", "merger", "Merge now.", red))), ["V05"]);
-  assert.deepEqual(codes(checkReport(report("changes required", "merger", "x → y", red))), ["V03"]);
-  assert.deepEqual(codes(checkReport(report("decision required", "product", "pending", yellow(1)))), ["V04"]);
-  assert.ok(codes(checkReport(`${SCOPE}\n\nVerdict: **approve with conditions**\n`)).includes("V00"));
-  assert.deepEqual(codes(checkReport(report("verification required", "operations", "≥ 11 → ready to merge", "## Still Open\n\n- [prerequisite] pg version: I could not verify it.\n"))), ["P01", "P02"]);
+test("check-report: the pr-review record carries verdict, event, owner, and outcome map (M01, V00–V06)", () => {
+  assert.deepEqual(codes(checkReport(report("APPROVE", "merger", "Merge now.", red))), ["V05", "C04"], "a 🔴 under APPROVE: wrong verdict and a gating item");
+  assert.deepEqual(codes(checkReport(report("REQUEST CHANGES", "merger", "x → y", red))), ["V03"]);
+  assert.deepEqual(codes(checkReport(report("BLOCKED – PENDING DECISION", "product", "pending", yellow(1)))), ["V04"]);
+  assert.deepEqual(codes(checkReport(report("APPROVE", "merger", "Merge now.", "", undefined, { meta: { verdict: "approve with conditions" } }))), ["V00"]);
+  assert.deepEqual(codes(checkReport(report("APPROVE", "merger", "Merge now.", "", undefined, { meta: { event: "COMMENT" } }))), ["V06"], "the event contradicts the verdict");
+  assert.deepEqual(codes(checkReport(report("APPROVE", "merger", "Merge now.", "", undefined, { meta: { coverage: null } }))), ["M01"], "a missing key");
+  assert.deepEqual(codes(checkReport(report("APPROVE", "merger", "Merge now.", "", undefined, { meta: { risks: "low" } }))), ["H02"]);
+  assert.deepEqual(codes(checkReport(report("APPROVE", "merger", "Merge now.", "", undefined, { meta: { rollback: "fine" } }))), ["H03"]);
+  assert.deepEqual(codes(checkReport(report("APPROVE", "merger", "Merge now.", "", undefined, { meta: { head: "main" } }))), ["H01"]);
+  assert.deepEqual(codes(checkReport(report("BLOCKED – PENDING VALIDATION", "operations", "≥ 11 → APPROVE", "## Still Open\n\n- [prerequisite] pg version: I could not verify it.\n"))), ["P01", "P02"]);
 });
 
 test("check-report: findings, preamble, voice, and not-performed form", () => {
-  const bad = report("changes required", "author", "F-1 → ready to merge", "### ⚪ F-2 — later\n\nSeverity: Medium\n\nCertainty: Fact\n\n### 🔴 F-1 — first\n\nSeverity: Critical\n\nCertainty: Conditional risk\n\n### 🟡 F-3 — choose\n\nSeverity: High\n\nCertainty: Fact\n- A: one\n");
+  const bad = report("REQUEST CHANGES", "author", "F-1 → APPROVE", "### ⚪ F-2 · Medium — later\n\nCertainty: Fact\n\n### 🔴 F-1 · Critical — first\n\nCertainty: Conditional risk\n\n### 🟡 F-3 · High — choose\n\nCertainty: Fact\n- A: one\n");
   assert.deepEqual(codes(checkReport(bad)).sort(), ["F02", "F02", "F03", "F05", "F06"]);
-  assert.ok(codes(checkReport(`# Pre-PR review\n\n${report("ready to merge", "merger", "Merge now.")}`)).includes("H01"));
-  assert.deepEqual(codes(checkReport(report("ready to merge", "merger", "Merge now.", "You named the base, so your branch is fine."))), ["S01"]);
-  assert.deepEqual(codes(checkReport(report("ready to merge", "merger", "Merge now.", "Tú nombraste la base."))), ["S01"]);
-  assert.deepEqual(codes(checkReport(report("ready to merge", "merger", "Merge now.", "The test asserts `you` in a code span."))), []);
+  assert.deepEqual(codes(checkReport(`# Pre-PR review\n\n${report("APPROVE", "merger", "Merge now.")}`)), ["A01"], "a heading before the decision line");
+  assert.deepEqual(codes(checkReport(report("APPROVE", "merger", "Merge now.", "You named the base, so your branch is fine."))), ["S01"]);
+  assert.deepEqual(codes(checkReport(report("APPROVE", "merger", "Merge now.", "Tú nombraste la base."))), ["S01"]);
+  assert.deepEqual(codes(checkReport(report("APPROVE", "merger", "Merge now.", "The test asserts `you` in a code span."))), []);
   assert.deepEqual(codes(checkReport("I didn't review anything. Review not performed: empty.")), ["R01"]);
 });
 
-test("check-report: the change summary with [risks: …] must precede the verdict (H02)", () => {
-  assert.deepEqual(codes(checkReport(report("ready to merge", "merger", "Merge now.", "", "Changes: moves auth to the router."))), ["H02"]);
-  assert.deepEqual(codes(checkReport(report("ready to merge", "merger", "Merge now.", "", "Sources consulted beyond the diff: none."))), ["H02"]);
-  assert.deepEqual(codes(checkReport(report("changes required", "author", "F-1 fixed → ready to merge", red, "Cambios: mueve auth al router. [risks: F-1]"))), []);
-});
 
-test("check-report: every actionable finding carries a severity consistent with its marker (F07)", () => {
-  const f = (marker, severity, n = 1) => `### ${marker} F-${n} — x\n\n${severity === null ? "" : `Severity: ${severity}\n\n`}Certainty: Fact\n`;
-  const ready = (body) => checkReport(report("ready to merge", "merger", "Merge now.", body));
-  const blocked = (body) => checkReport(report("changes required", "author", "F-1 fixed → ready to merge", body));
+test("check-report: every actionable finding carries a severity in its heading consistent with its marker (F07)", () => {
+  const f = (marker, severity, n = 1) => `### ${marker} F-${n}${severity === null ? "" : ` · ${severity}`} — x\n\nCertainty: Fact\n`;
+  const ready = (body) => checkReport(report("APPROVE WITH SUGGESTIONS", "merger", "Merge now.", body));
+  const deploy = (body) => checkReport(report("APPROVE", "merger", "Merge now; deploy with the Deploy Plan (1 steps).", body));
+  const blocked = (body) => checkReport(report("REQUEST CHANGES", "author", "F-1 fixed → APPROVE", body));
   assert.deepEqual(codes(blocked(f("🔴", "Medium"))), ["F07"]);
   assert.deepEqual(codes(ready(f("⚪", "Critical"))), ["F07"]);
   assert.deepEqual(codes(ready(f("⚪", "Low"))), ["F07"]);
   assert.deepEqual(codes(ready(f("⚪", null))), ["F07"]);
   assert.deepEqual(codes(blocked(f("🔴", "Critical"))), []);
   assert.deepEqual(codes(blocked(f("🔴", "High"))), []);
-  assert.deepEqual(codes(ready(f("🚀", "High"))), []);
-  assert.deepEqual(codes(ready(f("🚀", "Medium"))), []);
+  assert.deepEqual(codes(deploy(f("🚀", "High"))), []);
+  assert.deepEqual(codes(deploy(f("🚀", "Medium"))), []);
   assert.deepEqual(codes(ready(f("⚪", "Medium"))), []);
-  assert.deepEqual(codes(ready("### ⚪ F-1 — x\n\nCertainty: Fact\n\nBounded risk or improvement: High traffic on /orders.\n\nSeverity: Medium\n")), [], "prose like `…: High traffic` is not a severity");
-  assert.deepEqual(codes(ready("### ✅ F-1 — refuted\n\nOriginal hypothesis: x\n")), [], "✅ carries no severity");
+  assert.deepEqual(codes(ready("### ⚪ F-1 · Medium — x\n\nCertainty: Fact\n\nBounded risk or improvement: High traffic on /orders.\n")), [], "prose in the body is never read as a severity");
+  assert.deepEqual(codes(checkReport(report("APPROVE", "merger", "Merge now.", "### ✅ F-1 — refuted\n\nOriginal hypothesis: x\n"))), [], "✅ carries no severity");
+  assert.deepEqual(codes(checkReport(report("APPROVE", "merger", "Merge now.", "### ✅ F-1 · Medium — refuted\n\nOriginal hypothesis: x\n"))), ["F07"], "a ✅ with a severity");
+  assert.deepEqual(codes(blocked("### 🔴 F-1 — x\n\nSeverity: Critical\n\nCertainty: Fact\n")), ["F07"], "a separate Severity line is the old form");
 });
 
-test("check-report: F07 reads only a severity value that stands alone on its line (AM-11)", () => {
-  const blocked = (body) => codes(checkReport(report("changes required", "author", "F-1 fixed → ready to merge", `### 🔴 F-1 — x\n\n${body}\n\nCertainty: Fact\n`)));
-  const ready = (body) => codes(checkReport(report("ready to merge", "merger", "Merge now.", `### ⚪ F-1 — x\n\n${body}\n\nCertainty: Fact\n`)));
-  assert.deepEqual(blocked("Severity: High."), [], "a final period is allowed");
-  assert.deepEqual(blocked("Severity: **Critical**"), []);
-  assert.deepEqual(blocked("Impact: High (3 tenants)"), ["F07"], "prose with a count is not a severity");
-  assert.deepEqual(blocked("Impact: High (all tenants)"), ["F07"], "prose with an annotation is not a severity");
-  assert.deepEqual(blocked("Exposure: High — public endpoint\n\nSeverity: Medium"), ["F07"], "the real Severity line is read");
-  assert.deepEqual(blocked("Severity: Critical (impact class 3)"), ["F07"], "annotated values are not accepted; the template shows the value alone");
-  assert.deepEqual(ready("Likelihood: Medium — rare"), ["F07"], "⚪ without a Severity line");
-  assert.deepEqual(ready("Impact: High (logs)\n\nSeverity: Medium"), [], "prose above a valid Severity line");
-});
-
-test("check-report: the template's Severity placeholders produce a passing report when filled", () => {
+test("check-report: the template's finding headings carry their severity placeholders", () => {
   const tpl = fs.readFileSync(path.join(SKILL, "assets", "review-template.md"), "utf8");
-  const values = [...tpl.matchAll(/^Severity: <([^>]+)>$/gm)].map((m) => m[1]);
-  assert.deepEqual(values, ["Critical | High", "High | Medium", "High | Medium"], "placeholders list bare values only");
+  const values = [...tpl.matchAll(/^### (?:🔴|🟡|🚀|⚪) F-\d+ · <?([^>—]+?)>? — /gmu)].map((m) => m[1]);
+  assert.deepEqual(values, ["Critical | High", "High | Medium", "High | Medium", "Medium"]);
+  assert.match(tpl, /^### ✅ F-\d+ — /mu);
+  assert.doesNotMatch(tpl, /^Severity:/m, "severity lives only in the heading");
+  assert.doesNotMatch(tpl, /^Reason:/m, "the decision line and the role bullets say why; no separate Reason line");
 });
 
 test("check-report: the CLI rejects a malformed --external file with a usage error (AM-12)", () => {
   const dir = tmp("ppr-ext-");
   const rep = path.join(dir, "r.md");
-  fs.writeFileSync(rep, respond(report("changes required", "author", "F-1 fixed → ready to merge", red)));
+  fs.writeFileSync(rep, report("REQUEST CHANGES", "author", "F-1 fixed → APPROVE", red));
   const run = (json) => {
     const f = path.join(dir, `f${Math.random().toString(36).slice(2)}.json`);
     fs.writeFileSync(f, JSON.stringify(json));
@@ -362,7 +367,7 @@ test("check-report: the CLI rejects a malformed --external file with a usage err
 
 test("check-report: every supplied finding has a disposition line (E01)", () => {
   const provided = "## Provided Findings\n\n- EXT-1 → F-1\n- EXT-2 → discarded: generic what-if with no activating condition\n- EXT-3 → out of scope: style\n";
-  const full = report("changes required", "author", "F-1 fixed → ready to merge", `${red}\n${provided}`);
+  const full = report("REQUEST CHANGES", "author", "F-1 fixed → APPROVE", `${red}\n${provided}`);
   assert.deepEqual(codes(checkReport(full, { external: ["EXT-1", "EXT-2", "EXT-3"] })), []);
   const missing = checkReport(full.replace("- EXT-2 → discarded: generic what-if with no activating condition\n", ""), { external: ["EXT-1", "EXT-2", "EXT-3"] });
   assert.deepEqual(codes(missing), ["E01"]);
@@ -373,127 +378,152 @@ test("check-report: every supplied finding has a disposition line (E01)", () => 
 });
 
 test("check-report: the checklist covers every blocking item and every item has an anchor (C01, C02)", () => {
-  const deploy = (n) => `### 🚀 F-${n} — step ${n}\n\nSeverity: Medium\n\nCertainty: Fact\n`;
+  const deploy = (n) => `### 🚀 F-${n} · Medium — step ${n}\n\nCertainty: Fact\n`;
   const body = (list) => `${red}\n${deploy(2)}\n${deploy(3)}\n## Checklist\n\n${list.join("\n")}\n`;
-  const ok = ["- [ ] [before-merge] restore the guard — anchor: F-1", "- [ ] [before-deploy] migrate after rollout — anchor: F-2", "- [ ] [before-deploy] drop the column — anchor: F-3", "- [ ] [after-deploy] watch 403 rate on DELETE /users — anchor: flow delete-user"];
-  const run = (list) => codes(checkReport(report("changes required", "author", "F-1 fixed → ready to merge", body(list))));
+  const ok = ["- [ ] [before-merge] restore the guard (anchor: F-1)", "- [ ] [before-deploy] migrate after rollout (anchor: F-2)", "- [ ] [before-deploy] drop the column (anchor: F-3)", "- [ ] [after-deploy] watch 403 rate on DELETE /users (anchor: flow delete-user)"];
+  const run = (list) => codes(checkReport(report("REQUEST CHANGES", "author", "F-1 fixed → APPROVE", body(list))));
   assert.deepEqual(run(ok), []);
   assert.deepEqual(run(ok.filter((l) => !l.includes("F-1"))), ["C01"], "🔴 without a before-merge item");
   assert.deepEqual(run(ok.filter((l) => !l.includes("F-3"))), ["C01"], "🚀 without a before-deploy item");
   assert.deepEqual(run([ok[0], ok[2], ok[1], ok[3]]), ["C01"], "🚀 items out of ID order");
   assert.deepEqual(run([...ok, "- [ ] check the logs"]), ["C02"], "no group tag, no anchor");
   assert.deepEqual(run([...ok, "- [ ] [after-deploy] check the logs"]), ["C02"], "no anchor");
-  const pre = report("verification required", "operations", "≥ 11 → ready to merge; < 11 → changes required", "## Still Open\n\n- [prerequisite] pg version (owner: **operations**): I could not verify it. Outcomes: ≥ 11 → ready to merge; < 11 → changes required.\n\n## Checklist\n\n- [ ] [before-merge] confirm the engine version — anchor: file infra/db.tf\n");
+  const pre = report("BLOCKED – PENDING VALIDATION", "operations", "≥ 11 → APPROVE; < 11 → REQUEST CHANGES", "## Still Open\n\n- [prerequisite] pg version (owner: **operations**): I could not verify it. Outcomes: ≥ 11 → APPROVE; < 11 → REQUEST CHANGES.\n\n## Checklist\n\n- [ ] [before-merge] confirm the engine version (anchor: file infra/db.tf)\n");
   assert.deepEqual(codes(checkReport(pre)), ["C01"], "[prerequisite] without a still-open anchor");
   assert.deepEqual(codes(checkReport(pre.replace("anchor: file infra/db.tf", "anchor: still-open pg version"))), []);
 });
 
 test("check-report: C01 and C02 accept emphasis, fenced evidence, and repeated deploy anchors (AM-05)", () => {
-  const pre = (name) => report("verification required", "operations", "≥ 11 → ready to merge; < 11 → changes required", `## Still Open\n\n- [prerequisite] ${name} (owner: **operations**): I could not verify it. Outcomes: ≥ 11 → ready to merge; < 11 → changes required.\n\n## Checklist\n\n- [ ] [before-merge] confirm the engine version — anchor: still-open pg version\n`);
+  const pre = (name) => report("BLOCKED – PENDING VALIDATION", "operations", "≥ 11 → APPROVE; < 11 → REQUEST CHANGES", `## Still Open\n\n- [prerequisite] ${name} (owner: **operations**): I could not verify it. Outcomes: ≥ 11 → APPROVE; < 11 → REQUEST CHANGES.\n\n## Checklist\n\n- [ ] [before-merge] confirm the engine version (anchor: still-open pg version)\n`);
   assert.deepEqual(codes(checkReport(pre("**pg version**"))), [], "bold name");
   assert.deepEqual(codes(checkReport(pre("`pg version`"))), [], "backticked name");
-  const fence = report("ready to merge", "merger", "Merge now.", "## Verified\n\n- The PR template gains a box:\n\n```md\n- [ ] I have tested this\n```\n");
+  const fence = report("APPROVE", "merger", "Merge now.", "## Verified\n\n- The PR template gains a box:\n\n```md\n- [ ] I have tested this\n```\n");
   assert.deepEqual(codes(checkReport(fence)), [], "task-list lines inside fenced code are evidence, not checklist items");
-  const open = report("ready to merge", "merger", "Merge now.", "## Verified\n\n- Evidence:\n\n```js\nconst x = 1;\n\n## Checklist\n\n- [ ] check the logs\n");
+  const open = report("APPROVE", "merger", "Merge now.", "## Verified\n\n- Evidence:\n\n```js\nconst x = 1;\n\n## Checklist\n\n- [ ] check the logs\n");
   assert.deepEqual(codes(checkReport(open)).sort(), ["C02", "C03"], "an unclosed fence does not hide later items (AM-09) and is reported (AM-13)");
-  const inline = report("ready to merge", "merger", "Merge now.", "## Verified\n\n```foo``` is called twice.\n\n## Checklist\n\n- [ ] check the logs\n");
+  const inline = report("APPROVE", "merger", "Merge now.", "## Verified\n\n```foo``` is called twice.\n\n## Checklist\n\n- [ ] check the logs\n");
   assert.deepEqual(codes(checkReport(inline)), ["C02"], "inline triple-backtick code is not a fence (AM-09)");
-  const after = (block) => codes(checkReport(report("ready to merge", "merger", "Merge now.", `## Checklist\n\n${block}\n\n- [ ] untagged\n`)));
+  const after = (block) => codes(checkReport(report("APPROVE", "merger", "Merge now.", `## Checklist\n\n${block}\n\n- [ ] untagged\n`)));
   assert.deepEqual(after("```python\n# check\nprint(1)\n```"), ["C02"], "a # comment inside a closed fence does not hide later items (AM-11)");
   assert.deepEqual(after("```md\n## Steps\n- a\n```"), ["C02"], "a quoted heading inside a fence does not hide later items (AM-11)");
-  const quoted = (block) => codes(checkReport(report("ready to merge", "merger", "Merge now.", `## Verified\n\n${block}\n`)));
+  const quoted = (block) => codes(checkReport(report("APPROVE", "merger", "Merge now.", `## Verified\n\n${block}\n`)));
   assert.deepEqual(quoted("````md\n```\n- [ ] I have tested this\n```\n````"), [], "four-backtick fence (AM-11)");
   assert.deepEqual(quoted("```diff {1}\n- [ ] x\n```"), [], "info string with attributes (AM-11)");
-  const covered = report("changes required", "author", "F-1 fixed → ready to merge", "### 🔴 F-1 — x\n\nSeverity: High\n\nCertainty: Fact\n\n## Checklist\n\n```bash\n# reproduce\ncurl x\n```\n\n- [ ] [before-merge] fix — anchor: F-1\n");
+  const covered = report("REQUEST CHANGES", "author", "F-1 fixed → APPROVE", "### 🔴 F-1 · High — x\n\nCertainty: Fact\n\n## Checklist\n\n```bash\n# reproduce\ncurl x\n```\n\n- [ ] [before-merge] fix (anchor: F-1)\n");
   assert.deepEqual(codes(checkReport(covered)), [], "an item after a fenced # comment still covers its finding (AM-11)");
-  const neverClosed = report("ready to merge", "merger", "Merge now.", "## Verified\n\n```js\nconst a = 1;\n\n## Checklist\n\n- [ ] [after-deploy] watch the logs — anchor: flow checkout\n");
+  const neverClosed = report("APPROVE", "merger", "Merge now.", "## Verified\n\n```js\nconst a = 1;\n\n## Checklist\n\n- [ ] [after-deploy] watch the logs (anchor: flow checkout)\n");
   assert.deepEqual(codes(checkReport(neverClosed)), ["C03"], "a fence never closed before a section is reported (AM-13)");
   assert.match(checkReport(neverClosed).errors[0].msg, /line \d+.*line \d+/);
-  const quotedTemplate = report("ready to merge", "merger", "Merge now.", "## Verified\n\n```md\n## Checklist\n\n- [ ] I ran the tests\n```\n");
+  const quotedTemplate = report("APPROVE", "merger", "Merge now.", "## Verified\n\n```md\n## Checklist\n\n- [ ] I ran the tests\n```\n");
   assert.deepEqual(codes(checkReport(quotedTemplate)), [], "a closed fence quoting a PR template is valid (AM-13)");
-  assert.deepEqual(codes(checkReport(report("ready to merge", "merger", "Merge now.", "## Verified\n\n```md\n## Steps\n- a\n```\n"))), [], "a quoted heading inside a closed fence is not C03 (AM-12)");
-  const deploy = (n) => `### 🚀 F-${n} — step ${n}\n\nSeverity: Medium\n\nCertainty: Fact\n`;
-  const steps = (list) => codes(checkReport(report("ready to merge", "merger", "Merge now; deploy with the Deploy Plan (2 steps).", `${deploy(1)}\n${deploy(2)}\n## Checklist\n\n${list.join("\n")}\n`)));
-  assert.deepEqual(steps(["- [ ] [before-deploy] migrate — anchor: F-1", "- [ ] [before-deploy] roll out — anchor: F-2", "- [ ] [before-deploy] confirm DB_URL in production — anchor: F-1"]), [], "an environment check anchored to an earlier step");
-  assert.deepEqual(steps(["- [ ] [before-deploy] roll out — anchor: F-2", "- [ ] [before-deploy] migrate — anchor: F-1"]), ["C01"], "steps still follow their ID order");
-  assert.deepEqual(steps(["- [ ] [before-deploy] migrate — anchor: F-1"]), ["C01"], "a step without an item");
+  assert.deepEqual(codes(checkReport(report("APPROVE", "merger", "Merge now.", "## Verified\n\n```md\n## Steps\n- a\n```\n"))), [], "a quoted heading inside a closed fence is not C03 (AM-12)");
+  const deploy = (n) => `### 🚀 F-${n} · Medium — step ${n}\n\nCertainty: Fact\n`;
+  const steps = (list) => codes(checkReport(report("APPROVE", "merger", "Merge now; deploy with the Deploy Plan (2 steps).", `${deploy(1)}\n${deploy(2)}\n## Checklist\n\n${list.join("\n")}\n`)));
+  assert.deepEqual(steps(["- [ ] [before-deploy] migrate (anchor: F-1)", "- [ ] [before-deploy] roll out (anchor: F-2)", "- [ ] [before-deploy] confirm DB_URL in production (anchor: F-1)"]), [], "an environment check anchored to an earlier step");
+  assert.deepEqual(steps(["- [ ] [before-deploy] roll out (anchor: F-2)", "- [ ] [before-deploy] migrate (anchor: F-1)"]), ["C01"], "steps still follow their ID order");
+  assert.deepEqual(steps(["- [ ] [before-deploy] migrate (anchor: F-1)"]), ["C01"], "a step without an item");
 });
 
 test("check-report: the trace must carry the report's verdict and owner", () => {
   const ev = (data) => [{ event: "run.end", data }];
-  const text = report("changes required", "author", "F-1 → ready to merge", red);
-  assert.equal(checkReport(text, { traceEvents: ev({ status: "done", verdict: "changes required", owner: "author" }) }).ok, true);
-  assert.deepEqual(codes(checkReport(text, { traceEvents: ev({ status: "done", verdict: "ready to merge", owner: "author" }) })), ["T02"]);
+  const text = report("REQUEST CHANGES", "author", "F-1 → APPROVE", red);
+  assert.equal(checkReport(text, { traceEvents: ev({ status: "done", verdict: "REQUEST CHANGES", owner: "author" }) }).ok, true);
+  assert.deepEqual(codes(checkReport(text, { traceEvents: ev({ status: "done", verdict: "APPROVE", owner: "author" }) })), ["T02"]);
   assert.deepEqual(codes(checkReport(text, { traceEvents: [] })), ["T01"]);
 });
 
-// A full response (assets/author-report-template.md): an author report that restates the audit, then the audit in <details>.
-function respond(audit, { label, extra2 = "", items } = {}) {
-  const r = checkReport(audit);
-  const findings = r.findings.map((f) => (f.marker === "✅" ? `### ✅ ${f.id} — ruled out\n\n- suspicion — refuted\n` : `### ${f.marker} ${f.id} · ${f.severity} — title\n\n- Obligation: x\n- Location: \`a.js:1 @ b2 (head)\`\n- Description: d\n- Impact: i\n- Recommendation: r\n`));
-  const list = items ?? checklistItems(audit.split("\n"));
-  return [
-    "## 1. Resumen general\n\n- Changes: c\n",
-    `## 2. Hallazgos de Code Review\n\nLow: no aplica — estilo fuera de alcance (linters).\n\n${findings.join("\n")}${extra2}`,
-    "## 3. Validaciones obligatorias antes de mergear\n\nNone — nada pendiente.\n",
-    "## 4. Riesgos y consideraciones antes del deploy\n\nRollback: [rollback: safe] x\n",
-    `## 5. Checklist de aprobación\n\n${list.join("\n")}\n`,
-    `## 6. Dictamen final\n\n**${label ?? reviewLabel(r.verdict, r.findings)}** (\`${r.verdict}\`)\n`,
-    `<details>\n<summary>Reporte de auditoría completo</summary>\n\n${audit}\n\n</details>\n`,
-  ].join("\n");
-}
-
-test("check-response: the author report restates the audit and carries it in <details>", () => {
-  const audit = report("changes required", "author", "F-1 fixed → ready to merge", `## Blockers\n\n${red}\n## Open Decisions\n\n${yellow(2)}`);
-  const full = respond(audit);
-  const r = checkResponse(full);
-  assert.deepEqual([r.ok, r.verdict, r.label], [true, "changes required", "REQUEST CHANGES"], JSON.stringify(r.errors));
-  assert.equal(splitResponse(full).audit.split("\n")[0], SCOPE, "the audit starts at its Scope line");
-  assert.deepEqual(codes(checkResponse(audit)), ["A00"], "an audit without the author report");
-  assert.equal(checkResponse("Review not performed: no commits. Needed: commit the work.").ok, true, "not-performed stays one line");
-  assert.deepEqual(codes(checkResponse(full.replace("</details>\n", ""))), ["A07"], "unclosed appendix");
-  assert.deepEqual(codes(checkResponse(`${full}\nThanks!`)), ["A07"], "text after the appendix");
-  assert.deepEqual(codes(checkResponse(`Erika, aquí está.\n\n${full}`)), ["A01"], "preamble before section 1");
-  assert.deepEqual(codes(checkResponse(`<!-- author report -->\n${full}`)), [], "an HTML comment is not a preamble");
-  assert.ok(codes(checkResponse(full.replace("## 4. Riesgos", "## 5. Riesgos"))).includes("A01"), "sections out of order");
+test("check-report: the report opens with the decision line, names who acts, and ends with the record (A01, A07, M01)", () => {
+  const full = report("REQUEST CHANGES", "author", "F-1 fixed → APPROVE", `## Bloqueantes\n\n${red}\n## Decisiones\n\n${yellow(2)}`);
+  const r = checkReport(full);
+  assert.deepEqual([r.ok, r.verdict, r.owner], [true, "REQUEST CHANGES", "author"], JSON.stringify(r.errors));
+  assert.deepEqual(codes(checkReport(`Erika, aquí está.\n\n${full}`)), ["A01"], "preamble before the decision line");
+  assert.deepEqual(codes(checkReport(`<!-- report -->\n${full}`)), [], "an HTML comment is not a preamble");
+  assert.deepEqual(codes(checkReport(report("APPROVE", "merger", "Merge now.", "", undefined, { roles: [] }))), [], "an approval needs no role bullet");
+  assert.deepEqual(codes(checkReport(report("REQUEST CHANGES", "author", "F-1 fixed → APPROVE", red, undefined, { roles: [] }))), ["A01"], "a blocked verdict names who acts");
+  assert.deepEqual(codes(checkReport(report("REQUEST CHANGES", "author", "F-1 fixed → APPROVE", red, undefined, { roles: ["El autor actúa."] }))), ["A01"], "roles must be `- **<Role>:**` bullets");
+  assert.deepEqual(codes(checkReport(full.replace("</details>\n", ""))), ["A07"], "a <details> never closed");
+  assert.deepEqual(codes(checkReport(`${full}\nGracias.`)), ["A07"], "text after the record");
+  assert.deepEqual(codes(checkReport(full.replace(/<!-- pr-review[\s\S]*-->\n$/, ""))).slice(0, 1), ["M01"], "no record");
+  assert.deepEqual(codes(checkReport(`${full}${record({ verdict: "APPROVE" })}`)).slice(0, 1), ["M01"], "two records");
+  assert.equal(checkReport("Review not performed: no commits. Needed: commit the work.").ok, true, "not-performed stays one line");
 });
 
-test("check-response: section 2 lists every audit finding with its marker and severity (A02, A03)", () => {
-  const audit = report("changes required", "author", "F-1 fixed → ready to merge", `${red}\n### ✅ F-2 — suspected leak\n\nOriginal hypothesis:\nx\n\nRefuting evidence:\ny\n`);
-  const full = respond(audit);
-  assert.deepEqual(codes(checkResponse(full)), []);
-  assert.deepEqual(codes(checkResponse(full.replace(/### ✅ F-2[^#]*/, ""))), ["A02"], "a ruled-out finding omitted");
-  assert.deepEqual(codes(checkResponse(full.replace("### 🔴 F-1 · Critical", "### 🔴 F-1 · High"))), ["A03"], "severity differs from the audit");
-  assert.deepEqual(codes(checkResponse(full.replace("### 🔴 F-1 · Critical", "### 🔴 F-1 · Low"))), ["A03"], "Low is never emitted");
-  assert.deepEqual(codes(checkResponse(full.replace("### 🔴 F-1 · Critical — title", "### F-1: title"))).sort(), ["A02", "A02"], "a heading out of form, so F-1 is missing");
-  assert.deepEqual(codes(checkResponse(respond(audit, { extra2: "\n### ⚪ F-9 · Medium — invented\n" }))), ["A02"], "a finding the audit does not hold");
+test("check-report: actionable findings stay short and visible, ✅ folded (A03, F08)", () => {
+  const short = "### 🔴 F-1 · High — guard removed\n\n`src/a.js:1 @ b2 (head)` · Certainty: Fact\n\n**Cualquiera borra cuentas.** Siempre.\nArreglo: restaurar el guard.\nSe cierra con: un test.\n";
+  const ok = (body) => codes(checkReport(report("REQUEST CHANGES", "author", "F-1 fixed → APPROVE", body)));
+  assert.deepEqual(ok(short), []);
+  assert.deepEqual(ok(short + "Impact: todos.\n"), ["A03"], "a fifth visible line");
+  assert.deepEqual(ok(short + "\n<details>\n<summary>Evidencia F-1</summary>\n\nImpact: todos.\n\nEvidence: x.\n\n</details>\n"), [], "evidence inside the finding's <details> does not count");
+  assert.deepEqual(ok(short.replace("Arreglo: restaurar el guard.\n", "Arreglo:\n```diff\n- a\n+ b\n```\n")), [], "code blocks do not count");
+  const ruled = report("APPROVE", "merger", "Merge now.", "### ✅ F-1 — refuted\n\nOriginal hypothesis: x\n");
+  assert.deepEqual(codes(checkReport(ruled)), [], "✅ folded");
+  const leaked = ruled.replace("### Ruled out\n\n### ✅ F-1 — refuted\n\nOriginal hypothesis: x\n", "").replace("\n<details>", "### ✅ F-1 — refuted\n\nOriginal hypothesis: x\n\n<details>");
+  assert.deepEqual(codes(checkReport(leaked)), ["F08"], "✅ in the body");
+  const buried = report("APPROVE WITH SUGGESTIONS", "merger", "Merge now.").replace("</details>\n", "### ⚪ F-1 · Medium — x\n\nCertainty: Fact\n\n</details>\n");
+  assert.deepEqual(codes(checkReport(buried)), ["F08"], "an actionable finding hidden in the record");
 });
 
-test("check-response: section 5 repeats the audit checklist and section 6 maps the verdict (A04, A05)", () => {
-  const audit = report("changes required", "author", "F-1 fixed → ready to merge", red);
-  assert.deepEqual(codes(checkResponse(respond(audit, { items: [] }))), ["A05"], "checklist dropped");
-  assert.deepEqual(codes(checkResponse(respond(audit, { items: [...checklistItems(audit.split("\n")), "- [ ] [after-deploy] invented — anchor: flow x"] }))), ["A05"], "item not in the audit");
-  assert.deepEqual(codes(checkResponse(respond(audit, { label: "APPROVE" }))), ["A04"], "label contradicts the verdict");
-  assert.deepEqual(codes(checkResponse(respond(audit).replace(" (`changes required`)", ""))), ["A04"], "label without the verdict key");
-  const white = report("ready to merge", "merger", "Merge now.", "### ⚪ F-1 — paginate\n\nSeverity: Medium\n\nCertainty: Fact\n");
-  assert.equal(checkResponse(respond(white)).label, "APPROVE WITH SUGGESTIONS");
-  assert.equal(checkResponse(respond(report("ready to merge", "merger", "Merge now."))).label, "APPROVE");
-  assert.equal(reviewLabel("decision required"), "BLOCKED – PENDING VALIDATION");
-  assert.equal(reviewLabel("verification required"), "BLOCKED – PENDING VALIDATION");
-  assert.deepEqual(codes(checkResponse(respond(audit).replace("## 1. Resumen general\n", "## 1. Resumen general\n\nTu PR rompe el guard.\n"))), ["S01"], "second person in the author report");
+test("check-report: the body never names the GitHub action, and prerequisites stay visible (A04, P03)", () => {
+  const roles = (action) => ({ roles: ["- **Autor:** restaurar el guard.", `- **Revisor:** marcar \`${action}\` en GitHub.`] });
+  assert.deepEqual(codes(checkReport(report("REQUEST CHANGES", "author", "F-1 fixed → APPROVE", red, undefined, roles("Request changes")))), ["A04"], "the review event already says it");
+  assert.deepEqual(codes(checkReport(report("APPROVE", "merger", "Merge now.", "", undefined, roles("Approve")))), ["A04"]);
+  const item = "- [prerequisite] pg version (owner: **operations**): I could not verify it. Outcomes: ≥ 11 → APPROVE; < 11 → REQUEST CHANGES.";
+  const pre = report("BLOCKED – PENDING VALIDATION", "operations", "≥ 11 → APPROVE; < 11 → REQUEST CHANGES", `## Still Open\n\n${item}\n\n## Checklist\n\n- [ ] Confirmar la versión del motor. <!-- [before-merge] anchor: still-open pg version -->\n`);
+  assert.deepEqual(codes(checkReport(pre)), [], "tags in an inline comment count");
+  const hidden = pre.replace(`## Still Open\n\n${item}\n\n`, "").replace("</details>\n", `${item}\n\n</details>\n`);
+  assert.deepEqual(codes(checkReport(hidden)), ["P03"], "a [prerequisite] folded away");
+  assert.deepEqual(codes(checkReport(report("REQUEST CHANGES", "author", "F-1 fixed → APPROVE", red, undefined, { roles: ["- **Autor:** tu PR rompe el guard."] }))), ["S01"], "second person anywhere");
 });
 
-test("check-response: supplied findings keep a disposition in section 2 (A06)", () => {
-  const provided = "## Provided Findings\n\n- EXT-1 → F-1\n";
-  const audit = report("changes required", "author", "F-1 fixed → ready to merge", `${red}\n${provided}`);
-  assert.deepEqual(codes(checkResponse(respond(audit, { extra2: "\n### Provided findings\n\n- EXT-1 → F-1\n" }), { external: ["EXT-1"] })), []);
-  assert.deepEqual(codes(checkResponse(respond(audit), { external: ["EXT-1"] })), ["A06"]);
+test("check-report: the body names the PR author by login (A08, H04)", () => {
+  const meta = { author: "@ivanblueberry" };
+  const blocked = (roles, summary) => codes(checkReport(report("REQUEST CHANGES", "author", "F-1 fixed → APPROVE", red, summary, { roles, meta })));
+  assert.deepEqual(blocked(["- **@ivanblueberry:** restaurar el guard."]), []);
+  assert.deepEqual(blocked(["- **Autor:** restaurar el guard."]), ["A08"], "the author's login is never named");
+  assert.deepEqual(blocked(["- **Autor:** restaurar el guard."], "El PR de @ivanblueberry mueve auth."), ["A08"], "named, but the acting author needs their own bullet");
+  assert.deepEqual(blocked(["- **@ivanblueberry:** x."], "El PR de `@ivanblueberry` mueve auth.").length, 0);
+  const approve = (summary) => codes(checkReport(report("APPROVE", "merger", "Merge now.", "", summary, { roles: [], meta })));
+  assert.deepEqual(approve("El PR de @ivanblueberry solo cambia un botón."), [], "an approval names the author in the summary");
+  assert.deepEqual(approve("El PR solo cambia un botón."), ["A08"]);
+  assert.deepEqual(approve("El PR de @ivanblueberry2 solo cambia un botón."), ["A08"], "another login does not count");
+  assert.deepEqual(codes(checkReport(report("APPROVE", "merger", "Merge now.", "", undefined, { roles: [], meta: { author: "Ivan Torres" } }))), ["H04"]);
+  assert.deepEqual(codes(checkReport(report("APPROVE", "merger", "Merge now.", "", undefined, { roles: [], meta: { author: null } }))), ["M01"], "the key is required");
 });
 
-test("check-response: the author template's sections and labels match the check", () => {
-  const tpl = fs.readFileSync(path.join(SKILL, "assets", "author-report-template.md"), "utf8").replace(/<!--[\s\S]*?-->/g, "");
-  assert.deepEqual([...tpl.matchAll(/^## (\d)\. /gm)].map((m) => m[1]).join(""), "123456");
-  assert.match(tpl, /\*\*<APPROVE \| APPROVE WITH SUGGESTIONS \| REQUEST CHANGES \| BLOCKED – PENDING VALIDATION>\*\* \(`<verdict key>`\)/);
-  assert.match(tpl, /^### 🔴 F-1 · <Critical \| High> — /m);
-  assert.match(tpl, /^<details>\n<summary>[^<]+<\/summary>\n[\s\S]*^<\/details>\s*$/m);
+test("check-report: no em or en dash in prose, outside the invariant forms (S03)", () => {
+  const dash = (text) => codes(checkReport(report("REQUEST CHANGES", "author", "F-1 fixed → APPROVE", red, `El PR ${text}`)));
+  assert.deepEqual(dash("mueve auth al router — y quita el guard."), ["S03"]);
+  assert.deepEqual(dash("mueve auth al router – y quita el guard."), ["S03"]);
+  assert.deepEqual(dash("mueve auth al router y quita el guard."), []);
+  assert.deepEqual(dash("cubre los pasos 1–3 y el `a — b` del código."), [], "numeric ranges and code spans are exempt");
+  const blocked = report("BLOCKED – PENDING DECISION", "product", "A → APPROVE; B → REQUEST CHANGES", yellow(1));
+  assert.deepEqual(codes(checkReport(blocked)), [], "finding headings and the review labels keep their dashes");
+});
+
+test("check-report: an approval has no gating [before-merge] item (C04)", () => {
+  const white = (list) => codes(checkReport(report("APPROVE WITH SUGGESTIONS", "merger", "Merge now.", `### ⚪ F-1 · Medium — flaky test\n\nCertainty: Fact\n\n## Checklist\n\n${list.join("\n")}\n`)));
+  assert.deepEqual(white(["- [ ] [recommended] fix the flaky test (anchor: F-1)", "- [ ] [before-merge] approval from the owner (anchor: file src/a.js)"]), []);
+  assert.deepEqual(white(["- [ ] [before-merge] fix the flaky test (anchor: F-1)"]), ["C04"]);
+});
+
+test("check-report: the template passes the check once its placeholders are filled", () => {
+  const tpl = fs.readFileSync(path.join(SKILL, "assets", "review-template.md"), "utf8");
+  const filled = tpl
+    .replace("<Critical | High>", "High")
+    .replaceAll("<High | Medium>", "Medium")
+    .replace(/Certainty: <[^>]*>/g, "Certainty: Fact")
+    .replace("<short name> (owner: **<author | operations>**)", "pg version (owner: **operations**)")
+    .replace(/^verdict: .*$/m, "verdict: REQUEST CHANGES")
+    .replace(/^event: .*$/m, "event: REQUEST_CHANGES")
+    .replace(/^owner: .*$/m, "owner: author")
+    .replace(/^author: .*$/m, "author: @octo")
+    .replaceAll("@<author login>", "@octo")
+    .replace(/^unblocks: .*$/m, "unblocks: F-1 fixed → APPROVE")
+    .replace(/^risks: .*$/m, "risks: F-1")
+    .replace(/^rollback: .*$/m, "rollback: steps: F-3")
+    .replace(/^merge-base: .*$/m, "merge-base: a1b2c3d")
+    .replace(/^head: .*$/m, "head: b2c3d4e")
+    .replace("<!-- [before-merge] anchor: F-1 -->", "<!-- [before-merge] anchor: F-1 -->\n- [ ] decide (F-2) <!-- [before-merge] anchor: F-2 -->\n- [ ] confirm <!-- [before-merge] anchor: still-open pg version -->");
+  assert.deepEqual(codes(checkReport(filled)), []);
+  assert.doesNotMatch(tpl.replace(/<!--[\s\S]*?-->/g, ""), /`(Approve|Request changes|Comment)`/, "the visible template never names the GitHub action");
 });
